@@ -37,7 +37,7 @@
 | 全局快捷键 | 无 | `global-hotkey` |
 | 全局鼠标、滚轮监听 | 无 | `NSEvent` 全局监听，`objc2` 手写 |
 
-本机环境：macOS 15.7.3，M2，24GB 内存；`rustc 1.95.0`；只有 Command Line Tools，`xcrun metal` 不可用。
+本机环境：macOS 15.7.3，M2，24GB 内存；全局 `rustc 1.95.0`，本项目固定 1.100.0；只有 Command Line Tools，`xcrun metal` 不可用。
 
 发布与更新，2026-12-22 对照 Sparkle 2.11.0 的文档和源码、GitHub 的 runner 镜像列表核实：
 
@@ -112,21 +112,20 @@ files/                     暂存的文件
 1. `cargo init`，加依赖 `gpui = "=0.3.0"`、`gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }`
 2. 把官方 quick start 的 hello world 放进 `main.rs`
 3. 按 `CLAUDE.md` 建好空的模块目录
-4. 加 `rust-toolchain.toml` 固定 Rust 版本，本机和 Actions 用同一个
+4. 加 `rust-toolchain.toml` 固定 Rust 1.100.0，本机和 Actions 用同一个。这是 GPUI 仓库自己固定的版本；它只装进 rustup，不改全局默认工具链
 5. 加 `.github/workflows/ci.yml`：推送到 `main` 和提 PR 时，在 `macos-15` 上跑 `fmt`、`clippy`、`test`；只给读权限，缓存编译产物
 
 验证：
 
 - [ ] `cargo build -j 4` 成功，没有 Metal 或 Xcode 相关报错
 - [ ] `cargo run` 弹出窗口，文字正常显示
-- [ ] `cargo tree -d | grep gpui` 没有输出
+- [ ] `cargo tree -d --depth 0 | grep gpui` 没有输出（不加 `--depth 0` 会把 gpui 作为别的重复包的使用者列出来）
 - [ ] 记下首次全量编译耗时和二进制体积
 - [ ] 推送后 Actions 上的检查通过；记下无缓存和有缓存各跑多久
 - [ ] 开一个故意留了 `clippy` 警告的 PR，检查变红；看完关掉，不合并
 
 风险与退路：
 
-- `rustc 1.95.0` 编不过：GPUI 声明只跟最新 stable，仓库里固定的是 1.100.0。需要 `rustup update stable`，这是改全局工具链，先问。
 - `runtime_shaders` 不能用：只能装完整 Xcode，先问。
 
 验证记录：
@@ -373,7 +372,6 @@ files/                     暂存的文件
 
 | 事项 | 现状 |
 | --- | --- |
-| Rust 工具链 | 第 0 步先用本机 1.95.0 试；编不过再决定是否 `rustup update stable` |
 | 项目名 | `topdrawer` 是工作名；要改就在第 9 步首次发布前改 |
 | Bundle ID | 拟用 `io.github.comtg.topdrawer`，第 8 步打包前定；发布后再改，系统会当成另一个应用 |
 | 开源许可证 | 还没有 `LICENSE`，别人默认无权使用；建议 MIT |

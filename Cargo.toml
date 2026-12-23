@@ -1,0 +1,10 @@
+[package]
+name = "topdrawer"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+# 两个 crate 必须同版本，一起升级；升级后重新核对 docs/plan.md 第二节的表。
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }
