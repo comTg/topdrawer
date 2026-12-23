@@ -7,7 +7,10 @@ use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, QuitMode, WindowingRequest};
 
 use app::AppState;
-use platform::{MacStatusItem, MacTrigger, PlatformEvent, StatusItem, Trigger};
+use platform::{
+    MacClipboardWatcher, MacStatusItem, MacTrigger, PlatformEvent, StatusItem, Trigger,
+};
+use store::Store;
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("topdrawer=info"))
@@ -21,8 +24,18 @@ fn main() {
 }
 
 fn start(cx: &mut App) {
-    let state = cx.new(|_| AppState::new());
+    let store = Store::default_dir().and_then(|dir| Store::open(&dir, cx.background_executor()));
+    let store = match store {
+        Ok(store) => store,
+        Err(error) => {
+            // 存不了东西还继续跑，用户写的笔记会丢。
+            log::error!("打不开数据目录，退出：{error:#}");
+            return cx.quit();
+        }
+    };
+    let state = cx.new(|cx| AppState::new(store, cx));
     ui::init(&state, cx);
+    app::watch_clipboard(&state, MacClipboardWatcher::general(), cx);
 
     let (sender, mut events) = mpsc::unbounded();
     let trigger = keep_or_log(MacTrigger::start(sender.clone()));

@@ -11,5 +11,9 @@ use gpui::{App, Entity};
 use crate::app::AppState;
 
 pub fn init(state: &Entity<AppState>, cx: &mut App) {
+    gpui_component::init(cx);
+    gpui_component::set_locale("zh-CN");
+    // 要在组件库之后绑定，才能盖过它的 Tab。
+    panel::bind_keys(cx);
     panel::init(state, cx);
 }

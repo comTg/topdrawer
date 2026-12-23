@@ -11,7 +11,7 @@ topdrawer（工作名）：仿 Unclutter 的下拉面板，从屏幕顶端拉出
 
 ## 技术栈
 
-- Rust（edition 2024）+ `gpui` / `gpui_platform`，版本写死，两个 crate 一起升级
+- Rust（edition 2024）+ `gpui` / `gpui_platform`，版本写死，`gpui-component` 也写死了 GPUI 版本，三个一起升级
 - 系统集成用 `objc2` 系列直接调 AppKit
 - 查 GPUI 的 API 时，看 docs.rs 上与 `Cargo.lock` 一致的版本，不看 latest；GPUI 还没到 1.0，版本间接口会变
 
@@ -34,6 +34,7 @@ topdrawer（工作名）：仿 Unclutter 的下拉面板，从屏幕顶端拉出
 - 每个 `unsafe` 块上方写一行说明它依赖的前提。
 - 不为跨平台预留代码。trait 这一层就是全部的预留。
 - 运行数据放 `~/Library/Application Support/topdrawer/`，不放仓库里。
+- 测试不碰用户的剪贴板和数据目录：剪贴板用 GPUI 测试平台自带的或 `pasteboardWithUniqueName`，目录用 `tempfile`。
 - 用户的文件不硬删除：从暂存区移除走废纸篓，拖入默认复制。
 - 仓库是公开的。更新签名的私钥只放钥匙串和 GitHub Secrets，不进仓库和日志。
 - 发布流程只建草稿 Release，由用户点公开。

@@ -11,13 +11,18 @@ futures = "0.3"
 # 两个 crate 必须同版本，一起升级；升级后重新核对 docs/plan.md 第二节的表。
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }
+# 写死 gpui =0.3.0，和上面两个一起升级。
+gpui-component = "=1.1.0"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
 gpui_platform = { version = "=0.3.0", features = ["test-support"] }
 gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 global-hotkey = "0.11"
@@ -26,3 +31,12 @@ objc2-app-kit = "0.3.2"
 objc2-foundation = "0.3.2"
 raw-window-handle = "0.6"
 tray-icon = { version = "0.28", default-features = false }
+
+# 调试版里图片编解码也要快，否则复制一张大截图要等好几秒才有缩略图。
+[profile.dev.package]
+image.opt-level = 3
+png.opt-level = 3
+fdeflate.opt-level = 3
+miniz_oxide.opt-level = 3
+crc32fast.opt-level = 3
+simd-adler32.opt-level = 3

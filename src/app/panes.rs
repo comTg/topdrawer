@@ -1,8 +1,14 @@
 //! 三栏的状态。滚动位置也在这里，窗口重建后还能回到原处。
 
-use gpui::{ScrollHandle, SharedString};
+use std::ops::Range;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use gpui::{Pixels, Point, ScrollHandle, SharedString};
+use serde::{Deserialize, Serialize};
+
+use super::clipboard::ClipEntry;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum PaneKind {
     Clipboard,
     Files,
@@ -19,22 +25,22 @@ impl PaneKind {
 }
 
 /// 可以选中一项的列表，剪贴板和文件栏共用。
-pub struct ListPane {
-    items: Vec<SharedString>,
+pub struct ListPane<T> {
+    items: Vec<T>,
     selected: Option<usize>,
     scroll: ScrollHandle,
 }
 
-impl ListPane {
-    fn new(items: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+impl<T: Clone + PartialEq> ListPane<T> {
+    fn new(items: Vec<T>) -> Self {
         Self {
-            items: items.into_iter().map(Into::into).collect(),
+            items,
             selected: None,
             scroll: ScrollHandle::new(),
         }
     }
 
-    pub fn items(&self) -> &[SharedString] {
+    pub fn items(&self) -> &[T] {
         &self.items
     }
 
@@ -53,6 +59,18 @@ impl ListPane {
         }
     }
 
+    /// 放到最前面，已经有的就移上来；超过 `limit` 的从末尾去掉并返回。
+    /// 选中的条目位置变了，选中状态跟着它走。
+    pub fn promote(&mut self, item: T, limit: usize) -> Vec<T> {
+        let selected = self.selected.map(|index| self.items[index].clone());
+        self.items.retain(|existing| *existing != item);
+        self.items.insert(0, item);
+        let removed = self.items.split_off(limit.min(self.items.len()));
+        self.selected =
+            selected.and_then(|item| self.items.iter().position(|existing| *existing == item));
+        removed
+    }
+
     fn select_next(&mut self) {
         let last = self.items.len().saturating_sub(1);
         self.select(self.selected.map_or(0, |index| (index + 1).min(last)));
@@ -63,53 +81,37 @@ impl ListPane {
     }
 }
 
+/// 输入框绑定在窗口上，窗口重建时靠这些恢复原样。
+#[derive(Default)]
 pub struct NotesPane {
-    text: SharedString,
-    scroll: ScrollHandle,
-}
-
-impl NotesPane {
-    pub fn text(&self) -> &SharedString {
-        &self.text
-    }
-
-    pub fn scroll(&self) -> &ScrollHandle {
-        &self.scroll
-    }
+    pub text: SharedString,
+    pub selection: Range<usize>,
+    pub scroll: Point<Pixels>,
 }
 
 pub struct Panes {
     focused: PaneKind,
-    pub clipboard: ListPane,
-    pub files: ListPane,
+    pub clipboard: ListPane<ClipEntry>,
+    pub files: ListPane<SharedString>,
     pub notes: NotesPane,
 }
 
 impl Panes {
-    /// 假数据，第 4 到 6 步逐栏换成真的。
-    pub fn sample() -> Self {
-        let clipboard = [
-            "cargo clippy --all-targets -- -D warnings",
-            "https://docs.rs/gpui/0.3.0",
-            "会议改到周四下午三点，地点不变，记得带上上次的测试数据和那份还没签字的确认单，另外提醒大家提前十分钟到",
-            "#1E1E1E",
+    pub fn new(clipboard: Vec<ClipEntry>, notes: String, focused: Option<PaneKind>) -> Self {
+        let files = [
+            "报价单.xlsx",
+            "Screenshot 2026-12-22.png",
+            "素材",
+            "notes.txt",
         ];
         Self {
-            focused: PaneKind::Clipboard,
-            clipboard: ListPane::new(
-                (0..5).flat_map(|_| clipboard.iter().copied().map(SharedString::from)),
-            ),
-            files: ListPane::new([
-                "报价单.xlsx",
-                "Screenshot 2026-12-22.png",
-                "素材",
-                "notes.txt",
-            ]),
+            focused: focused.unwrap_or(PaneKind::Clipboard),
+            clipboard: ListPane::new(clipboard),
+            // 假数据，第 6 步换成真的。
+            files: ListPane::new(files.map(SharedString::from).to_vec()),
             notes: NotesPane {
-                text:
-                    "买牛奶\n\n周四前：\n- 回复合同邮件\n- 把测试数据整理成表格\n- 给显示器换一根线"
-                        .into(),
-                scroll: ScrollHandle::new(),
+                text: notes.into(),
+                ..Default::default()
             },
         }
     }
@@ -131,22 +133,18 @@ impl Panes {
     }
 
     pub fn select_next(&mut self) {
-        if let Some(list) = self.focused_list() {
-            list.select_next();
+        match self.focused {
+            PaneKind::Clipboard => self.clipboard.select_next(),
+            PaneKind::Files => self.files.select_next(),
+            PaneKind::Notes => {}
         }
     }
 
     pub fn select_previous(&mut self) {
-        if let Some(list) = self.focused_list() {
-            list.select_previous();
-        }
-    }
-
-    fn focused_list(&mut self) -> Option<&mut ListPane> {
         match self.focused {
-            PaneKind::Clipboard => Some(&mut self.clipboard),
-            PaneKind::Files => Some(&mut self.files),
-            PaneKind::Notes => None,
+            PaneKind::Clipboard => self.clipboard.select_previous(),
+            PaneKind::Files => self.files.select_previous(),
+            PaneKind::Notes => {}
         }
     }
 }
@@ -155,9 +153,13 @@ impl Panes {
 mod tests {
     use super::*;
 
+    fn panes() -> Panes {
+        Panes::new(vec![ClipEntry::text("a")], String::new(), None)
+    }
+
     #[test]
     fn focus_cycles_in_both_directions() {
-        let mut panes = Panes::sample();
+        let mut panes = panes();
         assert_eq!(panes.focused(), PaneKind::Clipboard);
         panes.focus_previous();
         assert_eq!(panes.focused(), PaneKind::Notes);
@@ -168,7 +170,7 @@ mod tests {
 
     #[test]
     fn selection_starts_at_the_top_and_stops_at_the_ends() {
-        let mut list = ListPane::new(["a", "b"]);
+        let mut list = ListPane::new(vec!["a", "b"]);
         assert_eq!(list.selected(), None);
         list.select_next();
         assert_eq!(list.selected(), Some(0));
@@ -183,7 +185,7 @@ mod tests {
 
     #[test]
     fn empty_list_has_nothing_to_select() {
-        let mut list = ListPane::new(Vec::<SharedString>::new());
+        let mut list = ListPane::new(Vec::<&str>::new());
         list.select_next();
         list.select_previous();
         assert_eq!(list.selected(), None);
@@ -191,7 +193,7 @@ mod tests {
 
     #[test]
     fn arrow_keys_only_move_the_focused_list() {
-        let mut panes = Panes::sample();
+        let mut panes = panes();
         panes.focus(PaneKind::Files);
         panes.select_next();
         assert_eq!(panes.files.selected(), Some(0));
@@ -200,5 +202,38 @@ mod tests {
         panes.focus(PaneKind::Notes);
         panes.select_next();
         assert_eq!(panes.files.selected(), Some(0));
+    }
+
+    #[test]
+    fn promote_deduplicates_and_puts_the_newest_first() {
+        let mut list = ListPane::new(vec![]);
+        for item in ["a", "b", "c", "a"] {
+            assert!(list.promote(item, 10).is_empty());
+        }
+        assert_eq!(list.items(), ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn promote_drops_the_oldest_beyond_the_limit() {
+        let mut list = ListPane::new(vec!["b", "a"]);
+        assert_eq!(list.promote("c", 2), ["a"]);
+        assert_eq!(list.items(), ["c", "b"]);
+        // 已有的条目移上来，总数不变，不该挤掉别的。
+        assert!(list.promote("b", 2).is_empty());
+        assert_eq!(list.items(), ["b", "c"]);
+    }
+
+    #[test]
+    fn selection_follows_its_item() {
+        let mut list = ListPane::new(vec!["b", "a"]);
+        list.select(1);
+        list.promote("c", 3);
+        assert_eq!(list.selected(), Some(2));
+        list.promote("a", 3);
+        assert_eq!(list.selected(), Some(0));
+        // 选中的条目被挤掉，就没有选中项了。
+        list.select(2);
+        list.promote("d", 3);
+        assert_eq!(list.selected(), None);
     }
 }

@@ -1,10 +1,12 @@
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, KeyBinding, Render, Task, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions,
-    div, point, prelude::*, px, relative, size,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, Render, Task, Window,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, actions, div, point, prelude::*, px, relative, size,
 };
+
+use gpui_component::input::{InputEvent, TextareaState};
 
 use super::{panes, theme::Theme};
 use crate::{
@@ -16,11 +18,17 @@ pub(super) const PANEL_HEIGHT: f32 = 280.;
 
 actions!(
     panel,
-    [Close, FocusNext, FocusPrevious, SelectNext, SelectPrevious]
+    [
+        Close,
+        FocusNext,
+        FocusPrevious,
+        SelectNext,
+        SelectPrevious,
+        Activate
+    ]
 );
 
 pub fn init(state: &Entity<AppState>, cx: &mut App) {
-    bind_keys(cx);
     cx.subscribe(state, |state, event: &OpenPanel, cx| {
         let window = open_window(state.clone(), event.requested_at, cx);
         cx.spawn(async move |cx| {
@@ -43,6 +51,10 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrevious, context),
         KeyBinding::new("down", SelectNext, context),
         KeyBinding::new("up", SelectPrevious, context),
+        KeyBinding::new("enter", Activate, context),
+        // 输入框自己把 Tab 绑成缩进，在这里改回切换栏，否则进了笔记就出不来。
+        KeyBinding::new("tab", FocusNext, Some("Panel > Input")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("Panel > Input")),
     ]);
 }
 
@@ -91,6 +103,7 @@ pub struct PanelView {
     pub(super) theme: Theme,
     /// 顺序和 [`PaneKind::ALL`] 一致。
     pane_focus: [FocusHandle; 3],
+    pub(super) notes: Entity<TextareaState>,
     /// 窗口刚建好时还不是激活状态，不能当成失焦。
     was_active: bool,
 }
@@ -104,6 +117,7 @@ impl PanelView {
     ) -> Self {
         cx.observe_in(&state, window, |this, state, window, cx| {
             if state.read(cx).panel().is_closed() {
+                this.keep_notes_position(cx);
                 window.remove_window();
             } else {
                 this.sync_focus(window, cx);
@@ -112,8 +126,7 @@ impl PanelView {
         })
         .detach();
         cx.observe_window_appearance(window, |this, window, cx| {
-            this.theme = Theme::for_appearance(window.appearance());
-            cx.notify();
+            this.set_appearance(window.appearance(), cx);
         })
         .detach();
         cx.observe_window_activation(window, Self::on_activation)
@@ -127,14 +140,46 @@ impl PanelView {
             });
         });
 
-        let this = Self {
+        let notes = open_notes(&state, window, cx);
+        cx.subscribe(&notes, |this, notes, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = notes.read(cx).value();
+                this.state.update(cx, |state, _| state.set_notes(text));
+            }
+        })
+        .detach();
+
+        let pane_focus = PaneKind::ALL.map(|kind| match kind {
+            PaneKind::Clipboard | PaneKind::Files => cx.focus_handle(),
+            PaneKind::Notes => notes.focus_handle(cx),
+        });
+        let mut this = Self {
             state,
             theme: Theme::for_appearance(window.appearance()),
-            pane_focus: PaneKind::ALL.map(|_| cx.focus_handle()),
+            pane_focus,
+            notes,
             was_active: false,
         };
+        this.set_appearance(window.appearance(), cx);
         this.sync_focus(window, cx);
         this
+    }
+
+    pub(super) fn set_appearance(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
+        self.theme = Theme::for_appearance(appearance);
+        // 笔记输入框的光标和选区颜色取自组件库的主题。
+        gpui_component::Theme::change(appearance, None, cx);
+        cx.notify();
+    }
+
+    /// 窗口关掉后输入框就没了，记下光标和滚动位置，下次打开时恢复。
+    fn keep_notes_position(&self, cx: &mut Context<Self>) {
+        let notes = self.notes.read(cx);
+        let (selection, scroll) = (notes.selected_range(), notes.scroll_offset());
+        self.state.update(cx, |state, _| {
+            state.panes.notes.selection = selection;
+            state.panes.notes.scroll = scroll;
+        });
     }
 
     /// 焦点以状态为准，窗口跟着它走。
@@ -147,10 +192,13 @@ impl PanelView {
     }
 
     pub fn update_panes(&self, cx: &mut Context<Self>, update: impl FnOnce(&mut Panes)) {
-        self.state.update(cx, |state, cx| {
-            update(&mut state.panes);
-            cx.notify();
-        });
+        self.state
+            .update(cx, |state, cx| state.update_panes(cx, update));
+    }
+
+    pub fn copy_clip(&self, index: usize, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.copy_clip(index, cx));
     }
 
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -163,6 +211,21 @@ impl PanelView {
     }
 }
 
+fn open_notes(
+    state: &Entity<AppState>,
+    window: &mut Window,
+    cx: &mut Context<PanelView>,
+) -> Entity<TextareaState> {
+    let notes = &state.read(cx).panes.notes;
+    let (text, selection, scroll) = (notes.text.clone(), notes.selection.clone(), notes.scroll);
+    cx.new(|cx| {
+        let mut notes = TextareaState::new(window, cx).default_value(text);
+        notes.set_selected_range(selection, cx);
+        notes.set_scroll_offset(scroll, cx);
+        notes
+    })
+}
+
 impl Render for PanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
@@ -173,7 +236,7 @@ impl Render for PanelView {
         if state.panel().is_sliding(now) {
             window.request_animation_frame();
         }
-        let columns = panes::render(&state.panes, &self.pane_focus, theme, cx);
+        let columns = panes::render(state, &self.pane_focus, &self.notes, theme, cx);
 
         div()
             .key_context("Panel")
@@ -191,6 +254,9 @@ impl Render for PanelView {
             }))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| {
                 this.update_panes(cx, Panes::select_previous);
+            }))
+            .on_action(cx.listener(|this, _: &Activate, _, cx| {
+                this.state.update(cx, AppState::activate_selection);
             }))
             .size_full()
             .overflow_hidden()
