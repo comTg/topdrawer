@@ -6,10 +6,12 @@
 
 目的是学 Rust 和 GPUI。
 
+代码公开在 <https://github.com/comTg/topdrawer>，用 GitHub Actions 检查和打包，应用能自动更新。
+
 不做的事：
 
 - 跨平台。难点都在系统集成，每个平台要各写一遍，而且这个交互依赖 macOS 的顶部菜单栏。
-- 签名、公证、上架。
+- Developer ID 签名、公证、上架。只做 ad-hoc 签名，等真有别人用了再补。
 - iCloud 同步、收藏夹等超出三栏基本功能的东西。
 
 ## 二、已核实的事实
@@ -37,6 +39,15 @@
 
 本机环境：macOS 15.7.3，M2，24GB 内存；`rustc 1.95.0`；只有 Command Line Tools，`xcrun metal` 不可用。
 
+发布与更新，2026-12-22 对照 Sparkle 2.11.0 的文档和源码、GitHub 的 runner 镜像列表核实：
+
+- 更新包的 EdDSA 签名对得上就允许更新，Apple 签名身份变了也行，前提是新版本自己的代码签名完好。所以现在用 ad-hoc，以后换成 Developer ID，老用户能接着更新。
+- 老版本有代码签名、新版本没有，会被拒绝。每个版本都要签，ad-hoc 即可。
+- 没有 Developer ID 时，EdDSA 私钥丢了就无法轮换，老用户只能手动重装。
+- 应用从「下载」文件夹直接运行会触发 App Translocation，Sparkle 更新不了，默认也不提示。
+- `generate_appcast` 能用 `--ed-key-file -` 从标准输入读私钥，用 `--download-url-prefix` 指定下载地址前缀。
+- `macos-15` 是 arm64 的标准 runner，与本机系统大版本一致。
+
 ## 三、架构
 
 ```
@@ -49,7 +60,7 @@ src/
     macos/         objc2 实现
 ```
 
-平台层对外只有四个接口，`objc2` 和 `unsafe` 不出这一层：
+平台层对外只有五个接口，`objc2` 和 `unsafe` 不出这一层：
 
 | 接口 | 职责 |
 | --- | --- |
@@ -57,6 +68,7 @@ src/
 | `ClipboardWatcher` | 轮询变更计数，发「剪贴板变了」事件，判断是否该跳过 |
 | `StatusItem` | 菜单栏图标和菜单 |
 | `PanelWindow` | GPUI 做不到的窗口调整 |
+| `Updater` | 加载 Sparkle，手动和定时检查更新 |
 
 平台事件从各自的线程或回调进来，统一转成消息投到 GPUI 的前台执行器，视图只读写 `app/` 里的状态。
 
@@ -79,6 +91,11 @@ files/                     暂存的文件
 | 面板窗口固定不动，滑入动画做在窗口内容上 | 0.3.0 没有 `set_bounds`；窗口上沿贴着菜单栏，内容从上沿滑出，观感就是从菜单栏下面拉出来 |
 | 不用数据库 | 50 条历史、一份笔记、一个文件夹，普通文件就够，还能直接打开看 |
 | 拖入默认复制，移除走废纸篓 | 学习项目不该有弄丢文件的可能 |
+| 自动更新用 Sparkle，不自己写 | 下载、校验、替换、重启它都包了；自己写替换和重启容易出错，也不是这个项目想学的 |
+| 运行时用 `NSBundle` 加载 Sparkle，不在编译期链接 | `cargo run` 和 `cargo test` 不需要这个框架；没打包时找不到它，就不显示「检查更新」 |
+| 更新清单和安装包都放 GitHub Releases | 不需要服务器；清单地址固定为 `releases/latest/download/appcast.xml` |
+| 发布流程只建草稿，由人点公开 | `latest` 不包含草稿，点公开之前老用户收不到更新，留一次试装的机会 |
+| 只出 arm64 包 | 手上只有 M2 能实测 |
 
 ## 五、步骤
 
@@ -95,6 +112,8 @@ files/                     暂存的文件
 1. `cargo init`，加依赖 `gpui = "=0.3.0"`、`gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }`
 2. 把官方 quick start 的 hello world 放进 `main.rs`
 3. 按 `CLAUDE.md` 建好空的模块目录
+4. 加 `rust-toolchain.toml` 固定 Rust 版本，本机和 Actions 用同一个
+5. 加 `.github/workflows/ci.yml`：推送到 `main` 和提 PR 时，在 `macos-15` 上跑 `fmt`、`clippy`、`test`；只给读权限，缓存编译产物
 
 验证：
 
@@ -102,6 +121,8 @@ files/                     暂存的文件
 - [ ] `cargo run` 弹出窗口，文字正常显示
 - [ ] `cargo tree -d | grep gpui` 没有输出
 - [ ] 记下首次全量编译耗时和二进制体积
+- [ ] 推送后 Actions 上的检查通过；记下无缓存和有缓存各跑多久
+- [ ] 开一个故意留了 `clippy` 警告的 PR，检查变红；看完关掉，不合并
 
 风险与退路：
 
@@ -295,7 +316,7 @@ files/                     暂存的文件
 
 做什么：
 
-1. 打成 `.app`，`Info.plist` 里设 `LSUIElement`
+1. 写 `scripts/bundle.sh` 打成 `.app` 并做 ad-hoc 签名，`Info.plist` 里设 `LSUIElement`；版本号取自 `Cargo.toml`。第 9 步的 Actions 也用这个脚本
 2. 设置项：快捷键、历史条数、开机启动
 3. 应用图标和菜单栏图标
 
@@ -303,7 +324,48 @@ files/                     暂存的文件
 
 - [ ] 双击 `.app` 能运行，不带终端窗口，没有 Dock 图标
 - [ ] 改快捷键后立即生效，重启后保留
+- [ ] `codesign --verify --deep --strict` 对 `.app` 通过
 - [ ] 记录收尾数据：空闲内存、空闲 CPU、唤出延迟、二进制体积
+
+验证记录：
+
+### 第 9 步：发布与自动更新
+
+状态：未开始
+
+准备（由你操作，私钥不经过仓库和对话）：
+
+1. 用 Sparkle 自带的 `generate_keys` 生成密钥对，私钥会存进本机钥匙串
+2. 导出私钥，离线备份一份，再存进 GitHub Secrets，名字 `SPARKLE_PRIVATE_KEY`
+3. 公钥可以公开，写进 `Info.plist` 的 `SUPublicEDKey`
+
+做什么：
+
+1. `scripts/bundle.sh` 下载固定版本的 Sparkle，核对 SHA-256 后放进 `Contents/Frameworks/`；签名从里到外：Sparkle 的辅助程序、框架、应用
+2. 不开 Hardened Runtime：它会启用库验证，ad-hoc 签名的应用可能加载不了 Sparkle
+3. `Info.plist` 加 `SUFeedURL`、`SUPublicEDKey`，`CFBundleVersion` 每版递增
+4. `Updater` 接口和 Sparkle 实现，菜单栏菜单加「检查更新」
+5. 加 `.github/workflows/release.yml`：推 `v*` 标签触发，依次核对标签与 `Cargo.toml` 版本一致、跑测试、打包成 zip、用 `generate_appcast` 生成并签名 `appcast.xml`、建草稿 Release 并上传两个文件
+6. 私钥只传给生成清单的那一步；这个流程里只用 GitHub 官方的 action，并固定到提交号
+7. 写 `README.md`：先拖进「应用程序」再打开，以及首次打开被系统拦下时怎么放行
+
+验证：
+
+- [ ] 标签和 `Cargo.toml` 版本不一致时，流程失败，不产生 Release
+- [ ] 推 `v0.1.0`，得到草稿 Release，里面有 zip 和 `appcast.xml`；日志里没有私钥
+- [ ] 用浏览器下载 zip，照 `README.md` 操作能装上并打开
+- [ ] 发布 `v0.1.1` 后，在 `0.1.0` 里点「检查更新」，能更新并自动重启到 `0.1.1`，且没有再次被系统拦下
+- [ ] 不手动检查，等定时检查发现新版本，提示窗口能看见，不会被其他窗口挡住
+- [ ] 把 `appcast.xml` 里的签名改掉一个字符，更新被拒绝，原应用不受影响
+- [ ] 更新后剪贴板历史、笔记、暂存文件、设置都还在
+- [ ] 更新后快捷键、顶端滚动、开机启动仍然有效；需要重新授权的记下来
+- [ ] `cargo run` 正常运行，菜单里没有「检查更新」
+
+风险与退路：
+
+- 私钥丢失：老用户收不到更新，只能手动重装。所以准备阶段必须离线备份。
+- 每次更新后系统要求重新授权：ad-hoc 签名没有固定身份，换版本就像换了一个应用。影响使用的话，再上 Developer ID 签名和公证。
+- Sparkle 的窗口或重启和 GPUI 的事件循环配合不上：退到只检查版本，有新版就打开 Releases 页面，由用户手动下载。
 
 验证记录：
 
@@ -312,7 +374,9 @@ files/                     暂存的文件
 | 事项 | 现状 |
 | --- | --- |
 | Rust 工具链 | 第 0 步先用本机 1.95.0 试；编不过再决定是否 `rustup update stable` |
-| 项目名 | `topdrawer` 是工作名 |
+| 项目名 | `topdrawer` 是工作名；要改就在第 9 步首次发布前改 |
+| Bundle ID | 拟用 `io.github.comtg.topdrawer`，第 8 步打包前定；发布后再改，系统会当成另一个应用 |
+| 开源许可证 | 还没有 `LICENSE`，别人默认无权使用；建议 MIT |
 | 默认快捷键 | `⌃⌥Space`，和你现有的快捷键冲突就换 |
 
 ## 七、参考
@@ -320,3 +384,4 @@ files/                     暂存的文件
 - GPUI 文档：<https://gpui.rs/docs/>，API 查 <https://docs.rs/gpui/0.3.0>
 - GPUI 示例：<https://github.com/zed-industries/gpui/tree/main/crates/gpui/examples>，相关的有 `window.rs`、`window_positioning.rs`、`drag_drop.rs`、`input.rs`、`animation.rs`、`view_example/`。示例在主干上，接口可能比 0.3.0 新。
 - 输入组件：<https://github.com/longbridge/gpui-kit>
+- Sparkle 文档：<https://sparkle-project.org/documentation/>，不用 Xcode 时看其中的 programmatic setup 一页

@@ -26,6 +26,7 @@ topdrawer（工作名）：仿 Unclutter 的下拉面板，从屏幕顶端拉出
 | `src/platform/` | 平台接口（trait）和 `macos/` 实现 |
 | `docs/` | 方案和设计文档 |
 | `scripts/` | 打包、验证用的脚本 |
+| `.github/workflows/` | 检查（`ci.yml`）和发布（`release.yml`） |
 
 ## 规则
 
@@ -34,6 +35,8 @@ topdrawer（工作名）：仿 Unclutter 的下拉面板，从屏幕顶端拉出
 - 不为跨平台预留代码。trait 这一层就是全部的预留。
 - 运行数据放 `~/Library/Application Support/topdrawer/`，不放仓库里。
 - 用户的文件不硬删除：从暂存区移除走废纸篓，拖入默认复制。
+- 仓库是公开的。更新签名的私钥只放钥匙串和 GitHub Secrets，不进仓库和日志。
+- 发布流程只建草稿 Release，由用户点公开。
 
 ## 命令
 
