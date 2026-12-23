@@ -1,6 +1,7 @@
 //! 视图测试，全部在 GPUI 的测试窗口里跑，不会在桌面上弹窗口。
 
 mod files;
+mod notes;
 mod settings;
 
 use std::{
@@ -27,7 +28,7 @@ use super::{
 use crate::{
     app::{AppState, ClipContent, ClipEntry, PaneKind, SLIDE, watch_clipboard},
     platform::{ClipboardWatcher, FileOps, MacFileOps},
-    store::Store,
+    store::{Session, Store},
 };
 
 const COLUMNS: [&str; 3] = ["Clipboard", "Files", "Notes"];
@@ -45,7 +46,7 @@ impl FileOps for TestFileOps {
     }
 
     fn trash(&self, path: &Path) -> anyhow::Result<()> {
-        anyhow::ensure!(!path.ends_with("删不掉"), "没有权限");
+        anyhow::ensure!(path.file_stem() != Some("删不掉".as_ref()), "没有权限");
         Ok(fs::rename(
             path,
             self.trash.join(path.file_name().unwrap()),
@@ -380,6 +381,138 @@ fn clicking_a_history_row_copies_it(cx: &mut TestAppContext) {
     );
 }
 
+/// 鼠标移到第 `index` 条历史上。
+fn hover_clip(window: &mut VisualTestContext, index: usize) {
+    let row = item_center(window, &format!("clip-{index}"));
+    window.simulate_mouse_move(row, None, Default::default());
+    window.run_until_parked();
+}
+
+fn click(window: &mut VisualTestContext, name: &str) {
+    let position = item_center(window, name);
+    window.simulate_click(position, Default::default());
+    window.run_until_parked();
+}
+
+#[gpui::test]
+fn only_the_hovered_row_has_buttons(cx: &mut TestAppContext) {
+    let (_dir, state) = open_state(cx);
+    let mut window = open_view(&state, cx);
+    assert!(window.debug_bounds("copy-clip").is_none());
+    for index in [0, 2, 1] {
+        hover_clip(&mut window, index);
+        let row = window.debug_bounds(format!("clip-{index}").leak()).unwrap();
+        for button in ["copy-clip", "delete-clip", "pin-clip"] {
+            assert!(row.contains(&item_center(&mut window, button)), "{button}");
+        }
+    }
+    let elsewhere = item_center(&mut window, "Notes");
+    window.simulate_mouse_move(elsewhere, None, Default::default());
+    window.run_until_parked();
+    assert!(window.debug_bounds("copy-clip").is_none());
+
+    // 滚动时鼠标没动，下面换了一条，按钮要跟过去。
+    hover_clip(&mut window, 1);
+    let position = item_center(&mut window, "clip-1");
+    window.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-56.))),
+        ..Default::default()
+    });
+    window.run_until_parked();
+    let button = item_center(&mut window, "copy-clip");
+    let row = window.debug_bounds("clip-3").unwrap();
+    assert!(row.contains(&button));
+}
+
+#[gpui::test]
+fn the_copy_button_does_the_same_as_clicking_the_row(cx: &mut TestAppContext) {
+    let (_dir, state) = open_state(cx);
+    let mut window = open_view(&state, cx);
+    hover_clip(&mut window, 2);
+    click(&mut window, "copy-clip");
+    assert_eq!(
+        cx.read_from_clipboard(),
+        Some(ClipboardItem::new_string("第 2 条".into()))
+    );
+    wait(cx);
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn the_delete_button_removes_only_its_row(cx: &mut TestAppContext) {
+    let (dir, state) = open_state(cx);
+    let mut window = open_view(&state, cx);
+    let before = cx.read_from_clipboard();
+    window.simulate_keystrokes("down");
+    hover_clip(&mut window, 2);
+    // 鼠标不动，接着删下一条。
+    click(&mut window, "delete-clip");
+    click(&mut window, "delete-clip");
+    assert_eq!(texts(&state, cx)[..3], ["第 0 条", "第 1 条", "第 4 条"]);
+    assert_eq!(cx.read_from_clipboard(), before, "不该连带复制");
+    state.read_with(cx, |state, _| {
+        assert!(!state.panel().is_closed());
+        assert_eq!(state.panes.clipboard.cursor(), Some(0), "选中的不变");
+    });
+    wait(cx);
+    let history = fs::read_to_string(dir.path().join("clipboard/history.json")).unwrap();
+    assert!(!history.contains("第 2 条") && !history.contains("第 3 条"));
+}
+
+#[gpui::test]
+fn buttons_do_not_linger_after_their_row_is_gone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, watcher) = watched_state(&dir, cx);
+    watcher.copy_text("a", cx);
+    show_panel(&state, cx);
+    let mut window = open_view(&state, cx);
+    hover_clip(&mut window, 0);
+    click(&mut window, "delete-clip");
+    let elsewhere = item_center(&mut window, "Notes");
+    window.simulate_mouse_move(elsewhere, None, Default::default());
+    watcher.copy_text("b", &window);
+    assert!(window.debug_bounds("clip-0").is_some());
+    assert!(window.debug_bounds("copy-clip").is_none());
+}
+
+#[gpui::test]
+fn pinned_entries_survive_restart_and_clearing(cx: &mut TestAppContext) {
+    let (dir, state) = open_state(cx);
+    let mut window = open_view(&state, cx);
+    let before = cx.read_from_clipboard();
+    hover_clip(&mut window, 3);
+    click(&mut window, "pin-clip");
+    assert_eq!(texts(&state, cx)[..2], ["第 3 条", "第 0 条"]);
+    assert_eq!(cx.read_from_clipboard(), before, "不该连带复制");
+
+    // 从历史里复制别的，排在置顶的后面，选中的是它。
+    state.update(cx, |state, cx| state.copy_clip(2, cx));
+    assert_eq!(texts(&state, cx)[..3], ["第 3 条", "第 1 条", "第 0 条"]);
+    state.read_with(cx, |state, _| {
+        assert_eq!(state.panes.clipboard.cursor(), Some(1));
+    });
+    // 复制置顶的，它不动。
+    state.update(cx, |state, cx| state.copy_clip(0, cx));
+    assert_eq!(texts(&state, cx)[..2], ["第 3 条", "第 1 条"]);
+    state.update(cx, AppState::clear_history);
+    assert_eq!(texts(&state, cx), ["第 3 条"]);
+
+    quit(state, cx);
+    let executor = cx.executor();
+    let state = load_state(dir.path(), &executor, cx);
+    state.read_with(cx, |state, _| {
+        assert!(state.panes.clipboard.items()[0].pinned);
+    });
+    // 再点一次就取消。
+    show_panel(&state, cx);
+    let mut window = open_view(&state, cx);
+    hover_clip(&mut window, 0);
+    click(&mut window, "pin-clip");
+    state.update(cx, AppState::clear_history);
+    assert!(texts(&state, cx).is_empty());
+}
+
 #[gpui::test]
 fn copies_remember_where_and_when(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
@@ -555,8 +688,17 @@ fn open_notes(state: &Entity<AppState>, cx: &mut TestAppContext) -> VisualTestCo
     open_view(state, cx)
 }
 
+/// 盘上的笔记，新的在前。
+fn saved_notes(dir: &Path) -> Vec<String> {
+    let entries = fs::read_dir(dir.join("notes")).unwrap();
+    let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
+    paths.sort_by(|a, b| b.cmp(a));
+    let read = |path: &PathBuf| fs::read_to_string(path).unwrap();
+    paths.iter().map(read).collect()
+}
+
 fn notes_text(state: &Entity<AppState>, cx: &TestAppContext) -> String {
-    state.read_with(cx, |state, _| state.panes.notes.text.to_string())
+    state.read_with(cx, |state, _| state.panes.notes.current().text.to_string())
 }
 
 #[gpui::test]
@@ -568,8 +710,7 @@ fn typing_in_notes_is_saved_to_disk(cx: &mut TestAppContext) {
     window.simulate_input("second line");
     assert_eq!(notes_text(&state, cx), "买牛奶\nsecond line");
     wait(cx);
-    let saved = fs::read_to_string(dir.path().join("notes.md")).unwrap();
-    assert_eq!(saved, "买牛奶\nsecond line");
+    assert_eq!(saved_notes(dir.path()), ["买牛奶\nsecond line"]);
 }
 
 #[gpui::test]
@@ -659,15 +800,79 @@ fn screenshot() {
 
     use PaneKind::{Clipboard, Files, Notes};
     use WindowAppearance::{Dark, Light};
-    for (name, dir, width, appearance, focused, query) in [
-        ("light", &filled, 2048., Light, Clipboard, ""),
-        ("dark", &filled, 2048., Dark, Clipboard, ""),
-        ("light-files", &filled, 1440., Light, Files, ""),
-        ("dark-files", &filled, 1440., Dark, Files, ""),
-        ("light-search", &filled, 1440., Light, Clipboard, "测试"),
-        ("dark-notes", &filled, 1440., Dark, Notes, ""),
-        ("light-empty", &empty, 1440., Light, Clipboard, ""),
-        ("dark-empty", &empty, 1440., Dark, Clipboard, ""),
+    // 几份笔记，列表显示着和藏起来。
+    let [listed, hidden] = [false, true].map(|note_list_hidden| {
+        let dir = tempfile::tempdir().unwrap();
+        fill_for_screenshot(dir.path(), &executor);
+        for (name, text) in [
+            ("1", "读书清单\n"),
+            ("2", "# 服务器地址\n"),
+            ("3", "12 月 22 日的会议记录，关于明年第一季度的路线图\n"),
+            ("4", "v0.2 想做的\n\n- 剪贴板条目加按钮\n- 笔记支持多份\n"),
+            ("5", ""),
+        ] {
+            fs::write(dir.path().join(format!("notes/{name}.md")), text).unwrap();
+        }
+        let store = Store::open(dir.path(), &executor).unwrap();
+        store.save_session(&Session {
+            note: Some("notes/4.md".into()),
+            note_list_hidden,
+            ..Default::default()
+        });
+        store.flush();
+        dir
+    });
+    let clip = |index| Some((Clipboard, index));
+    let note = |index| Some((Notes, index));
+    // 最后一项是鼠标停在哪一栏的第几条上。
+    for (name, dir, width, appearance, focused, query, hovered) in [
+        ("light", &filled, 2048., Light, Clipboard, "", None),
+        ("dark", &filled, 2048., Dark, Clipboard, "", None),
+        ("light-hover", &filled, 1440., Light, Files, "", clip(4)),
+        ("dark-hover", &filled, 1440., Dark, Files, "", clip(3)),
+        (
+            "light-hover-selected",
+            &filled,
+            1440.,
+            Light,
+            Clipboard,
+            "",
+            clip(1),
+        ),
+        (
+            "dark-hover-pinned",
+            &filled,
+            1440.,
+            Dark,
+            Clipboard,
+            "",
+            clip(0),
+        ),
+        ("light-files", &filled, 1440., Light, Files, "", None),
+        ("dark-files", &filled, 1440., Dark, Files, "", None),
+        (
+            "light-search",
+            &filled,
+            1440.,
+            Light,
+            Clipboard,
+            "测试",
+            None,
+        ),
+        ("dark-notes", &filled, 1440., Dark, Notes, "", None),
+        (
+            "light-notes-list",
+            &listed,
+            1440.,
+            Light,
+            Notes,
+            "",
+            note(2),
+        ),
+        ("dark-notes-list", &listed, 1440., Dark, Notes, "", note(1)),
+        ("light-notes-hidden", &hidden, 1440., Light, Notes, "", None),
+        ("light-empty", &empty, 1440., Light, Clipboard, "", None),
+        ("dark-empty", &empty, 1440., Dark, Clipboard, "", None),
     ] {
         let state = load_state(dir.path(), &executor, &mut cx);
         show_panel(&state, &mut cx);
@@ -692,6 +897,9 @@ fn screenshot() {
                 if !query.is_empty() {
                     view.search_for(query, window, cx);
                 }
+                if let Some((kind, index)) = hovered {
+                    view.hover(kind, index, true, cx);
+                }
             });
         })
         .unwrap();
@@ -709,7 +917,7 @@ fn screenshot() {
 }
 
 fn fill_for_screenshot(dir: &Path, executor: &BackgroundExecutor) {
-    let store = Store::open(dir, executor).unwrap();
+    let mut store = Store::open(dir, executor).unwrap();
     let picture = |width, height| {
         let picture = crate::store::png(width, height);
         ClipEntry::image(store.blobs().add(&picture).unwrap())
@@ -721,6 +929,10 @@ fn fill_for_screenshot(dir: &Path, executor: &BackgroundExecutor) {
         ..entry
     };
     store.save_history(&[
+        ClipEntry {
+            pinned: true,
+            ..copied(ClipEntry::text("ssh build@10.0.0.8"), "Utilities/Terminal", 90)
+        },
         copied(
             ClipEntry::text("cargo clippy --all-targets -- -D warnings"),
             "Utilities/Terminal",
@@ -744,7 +956,7 @@ fn fill_for_screenshot(dir: &Path, executor: &BackgroundExecutor) {
         // 以前的版本存的，没有来源和时间。
         ClipEntry::text("#1E1E1E"),
     ]);
-    store.save_notes("买牛奶\n\n周四前：\n- 回复合同邮件\n- 把测试数据整理成表格\n- 给显示器换一根线，要能支持 144Hz 的，上次买的那根不行，长度至少两米，不然绕不到桌子后面");
+    store.notes_mut().save(Path::new("notes.md"), "买牛奶\n\n周四前：\n- 回复合同邮件\n- 把测试数据整理成表格\n- 给显示器换一根线，要能支持 144Hz 的，上次买的那根不行，长度至少两米，不然绕不到桌子后面");
     store.flush();
     let files = dir.join("files");
     fs::create_dir(files.join("素材")).unwrap();

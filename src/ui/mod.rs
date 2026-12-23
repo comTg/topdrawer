@@ -2,6 +2,7 @@
 
 mod drag;
 mod header;
+mod icon;
 mod panel;
 mod panes;
 mod settings;

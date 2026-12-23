@@ -2,33 +2,26 @@
 
 use gpui::{Context, Div, Entity, FontWeight, MouseButton, div, prelude::*, px};
 use gpui_component::{
-    Icon, Sizable as _,
-    button::{Button, ButtonVariants as _},
+    Icon,
     input::{Input, InputState},
 };
 
-use super::{panel::PanelView, theme::Theme};
-use crate::app::{AppState, PaneKind};
+use super::{
+    icon::{ICON_SIZE, icon, icon_button},
+    panel::PanelView,
+    theme::Theme,
+};
+use crate::app::{AppState, NotesPane, PaneKind};
 
 const HEIGHT: f32 = 34.;
-const ICON_SIZE: f32 = 15.;
 /// 搜索框里的按键另有一套，见 `panel::bind_keys`。
 pub(super) const SEARCH_CONTEXT: &str = "Search";
-
-macro_rules! icon {
-    ($name:literal) => {
-        Icon::default().data(include_bytes!(concat!(
-            "../../assets/icons/",
-            $name,
-            ".svg"
-        )))
-    };
-}
 
 pub fn render(
     kind: PaneKind,
     focused: bool,
     search: Option<&Entity<InputState>>,
+    notes: &NotesPane,
     theme: Theme,
     cx: &Context<PanelView>,
 ) -> Div {
@@ -44,15 +37,7 @@ pub fn render(
         .border_b_1()
         .border_color(theme.divider)
         .text_color(if focused { theme.text } else { theme.dim });
-    let button = |id, icon: Icon, name| {
-        Button::new(id)
-            .ghost()
-            .small()
-            .icon(icon.size(px(ICON_SIZE)))
-            .text_color(theme.dim)
-            .tooltip(name)
-            .debug_selector(move || String::from(id))
-    };
+    let button = |id, icon: Icon, name: &'static str| icon_button(id, icon, name, theme.dim);
 
     if let (PaneKind::Clipboard, Some(search)) = (kind, search) {
         return header
@@ -77,20 +62,43 @@ pub fn render(
         PaneKind::Files => (icon!("inbox"), "文件"),
         PaneKind::Notes => (icon!("pencil-line"), "笔记"),
     };
-    let button = match kind {
-        PaneKind::Clipboard => button("search", icon!("search"), "搜索")
-            .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx))),
-        PaneKind::Files => button("open-shelf", icon!("folder-open"), "在访达中打开").on_click(
-            cx.listener(|this, _, _, cx| this.state().update(cx, |state, cx| state.open_shelf(cx))),
+    let buttons = div().flex();
+    let buttons = match kind {
+        PaneKind::Clipboard => buttons.child(
+            button("search", icon!("search"), "搜索")
+                .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx))),
         ),
-        PaneKind::Notes => button("settings", icon!("settings"), "设置")
-            // 齿轮只是放在这一栏，点它不该把焦点切过来。
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
-                let state = this.state().clone();
-                state.update(cx, AppState::dismiss_panel);
-                cx.defer(move |cx| super::open_settings(&state, cx));
-            })),
+        PaneKind::Files => buttons.child(
+            button("open-shelf", icon!("folder-open"), "在访达中打开").on_click(cx.listener(
+                |this, _, _, cx| this.state().update(cx, |state, cx| state.open_shelf(cx)),
+            )),
+        ),
+        PaneKind::Notes => buttons
+            .when(notes.has_list(), |buttons| {
+                let name = if notes.list_hidden() {
+                    "显示列表"
+                } else {
+                    "隐藏列表"
+                };
+                buttons.child(button("toggle-list", icon!("panel-left"), name).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.state().update(cx, AppState::toggle_note_list);
+                    }),
+                ))
+            })
+            .child(button("new-note", icon!("plus"), "新建笔记").on_click(
+                cx.listener(|this, _, _, cx| this.state().update(cx, AppState::new_note)),
+            ))
+            .child(
+                button("settings", icon!("settings"), "设置")
+                    // 齿轮只是放在这一栏，点它不该把焦点切过来。
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let state = this.state().clone();
+                        state.update(cx, AppState::dismiss_panel);
+                        cx.defer(move |cx| super::open_settings(&state, cx));
+                    })),
+            ),
     };
     header
         .child(icon.size(px(ICON_SIZE)))
@@ -101,5 +109,5 @@ pub fn render(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title),
         )
-        .child(button)
+        .child(buttons)
 }

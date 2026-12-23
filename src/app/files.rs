@@ -30,6 +30,10 @@ impl Files {
         }
     }
 
+    pub(super) fn ops(&self) -> &dyn FileOps {
+        &*self.ops
+    }
+
     pub fn icon(&self, file: &ShelfFile) -> Option<Arc<Image>> {
         self.icons.get(&file.path)
     }

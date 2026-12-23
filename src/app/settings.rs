@@ -162,7 +162,7 @@ impl AppState {
 
     pub(super) fn trim_history(&mut self, cx: &mut Context<Self>) {
         let limit = self.preferences.settings.history_limit;
-        let removed = self.panes.clipboard.truncate(limit);
+        let removed = self.panes.clipboard.trim(limit);
         if !removed.is_empty() {
             self.forget_clips(&removed, cx);
         }

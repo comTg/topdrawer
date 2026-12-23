@@ -1,16 +1,17 @@
 //! 三栏的状态。滚动位置也在这里，窗口重建后还能回到原处。
 
-use std::{collections::BTreeSet, ops::Range};
+use std::collections::BTreeSet;
 
-use gpui::{Pixels, Point, ScrollHandle, SharedString};
+use gpui::ScrollHandle;
 use serde::{Deserialize, Serialize};
 
-use super::clipboard::ClipEntry;
+use super::{clipboard::ClipEntry, notes::NotesPane};
 use crate::store::ShelfFile;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PaneKind {
+    #[default]
     Clipboard,
     Files,
     Notes,
@@ -19,6 +20,14 @@ pub enum PaneKind {
 impl PaneKind {
     /// 从左到右的顺序。
     pub const ALL: [Self; 3] = [Self::Clipboard, Self::Files, Self::Notes];
+
+    fn next(self) -> Self {
+        self.offset(1)
+    }
+
+    fn previous(self) -> Self {
+        self.offset(Self::ALL.len() - 1)
+    }
 
     fn offset(self, by: usize) -> Self {
         Self::ALL[(self as usize + by) % Self::ALL.len()]
@@ -43,7 +52,7 @@ pub struct ListPane<T> {
 }
 
 impl<T: Clone + PartialEq> ListPane<T> {
-    fn new(items: Vec<T>) -> Self {
+    pub(super) fn new(items: Vec<T>) -> Self {
         Self {
             visible: (0..items.len()).collect(),
             items,
@@ -161,22 +170,19 @@ impl<T: Clone + PartialEq> ListPane<T> {
         self.update_visible();
     }
 
-    /// 放到最前面，已经有的就移上来；超过 `limit` 的从末尾去掉并返回。
-    pub fn promote(&mut self, item: T, limit: usize) -> Vec<T> {
+    /// 去掉这一条并返回，别的选中项不变。去掉的正好是选中的，就改为选中下一项。
+    pub fn remove(&mut self, index: usize) -> Vec<T> {
+        if self.is_selected(index) {
+            self.select(index);
+            return self.remove_selected();
+        }
+        if index >= self.items.len() {
+            return Vec::new();
+        }
         let mut items = self.items.clone();
-        items.retain(|existing| *existing != item);
-        items.insert(0, item);
-        let removed = items.split_off(limit.min(items.len()));
+        let removed = items.remove(index);
         self.set_items(items);
-        removed
-    }
-
-    /// 只留最前面 `limit` 条，返回去掉的。
-    pub fn truncate(&mut self, limit: usize) -> Vec<T> {
-        let mut items = self.items.clone();
-        let removed = items.split_off(limit.min(items.len()));
-        self.set_items(items);
-        removed
+        vec![removed]
     }
 
     /// 去掉选中的条目并返回，改为选中紧跟着的那一项，方便连续删除。
@@ -239,14 +245,6 @@ impl<T: Clone + PartialEq> ListPane<T> {
     }
 }
 
-/// 输入框绑定在窗口上，窗口重建时靠这些恢复原样。
-#[derive(Default)]
-pub struct NotesPane {
-    pub text: SharedString,
-    pub selection: Range<usize>,
-    pub scroll: Point<Pixels>,
-}
-
 pub struct Panes {
     focused: PaneKind,
     pub clipboard: ListPane<ClipEntry>,
@@ -255,16 +253,13 @@ pub struct Panes {
 }
 
 impl Panes {
-    pub fn new(clipboard: Vec<ClipEntry>, notes: String, focused: Option<PaneKind>) -> Self {
+    pub fn new(clipboard: Vec<ClipEntry>, notes: NotesPane, focused: PaneKind) -> Self {
         Self {
-            focused: focused.unwrap_or(PaneKind::Clipboard),
+            focused,
             clipboard: ListPane::new(clipboard),
             // 每次打开面板时读目录。
             files: ListPane::new(Vec::new()),
-            notes: NotesPane {
-                text: notes.into(),
-                ..Default::default()
-            },
+            notes,
         }
     }
 
@@ -277,11 +272,11 @@ impl Panes {
     }
 
     pub fn focus_next(&mut self) {
-        self.focused = self.focused.offset(1);
+        self.focused = self.focused.next();
     }
 
     pub fn focus_previous(&mut self) {
-        self.focused = self.focused.offset(PaneKind::ALL.len() - 1);
+        self.focused = self.focused.previous();
     }
 
     pub fn select_down(&mut self) {
@@ -328,19 +323,13 @@ impl Panes {
 mod tests {
     use super::*;
 
-    fn panes() -> Panes {
-        Panes::new(vec![ClipEntry::text("a")], String::new(), None)
-    }
-
     #[test]
     fn focus_cycles_in_both_directions() {
-        let mut panes = panes();
-        assert_eq!(panes.focused(), PaneKind::Clipboard);
-        panes.focus_previous();
-        assert_eq!(panes.focused(), PaneKind::Notes);
-        panes.focus_next();
-        panes.focus_next();
-        assert_eq!(panes.focused(), PaneKind::Files);
+        use PaneKind::{Clipboard, Files, Notes};
+        assert_eq!(PaneKind::default(), Clipboard);
+        assert_eq!(Clipboard.previous(), Notes);
+        assert_eq!(Notes.next(), Clipboard);
+        assert_eq!(Clipboard.next(), Files);
     }
 
     #[test]
@@ -401,35 +390,28 @@ mod tests {
     }
 
     #[test]
-    fn promote_deduplicates_and_puts_the_newest_first() {
-        let mut list = ListPane::new(vec![]);
-        for item in ["a", "b", "c", "a"] {
-            assert!(list.promote(item, 10).is_empty());
-        }
-        assert_eq!(list.items(), ["a", "c", "b"]);
-    }
-
-    #[test]
-    fn promote_drops_the_oldest_beyond_the_limit() {
-        let mut list = ListPane::new(vec!["b", "a"]);
-        assert_eq!(list.promote("c", 2), ["a"]);
-        assert_eq!(list.items(), ["c", "b"]);
-        // 已有的条目移上来，总数不变，不该挤掉别的。
-        assert!(list.promote("b", 2).is_empty());
-        assert_eq!(list.items(), ["b", "c"]);
+    fn removing_one_leaves_the_rest_of_the_selection_alone() {
+        let mut list = ListPane::new(vec!["a", "b", "c", "d"]);
+        list.select(2);
+        assert_eq!(list.remove(0), ["a"]);
+        assert_eq!(list.selected_items().next(), Some(&"c"));
+        // 去掉的就是选中的，改选下一项。
+        assert_eq!(list.remove(1), ["c"]);
+        assert_eq!(list.selected_items().next(), Some(&"d"));
+        assert!(list.remove(9).is_empty());
+        assert_eq!(list.items(), ["b", "d"]);
     }
 
     #[test]
     fn selection_follows_its_item() {
         let mut list = ListPane::new(vec!["b", "a"]);
         list.select(1);
-        list.promote("c", 3);
+        list.set_items(vec!["c", "b", "a"]);
         assert_eq!(list.cursor(), Some(2));
-        list.promote("a", 3);
+        list.set_items(vec!["a", "c", "b"]);
         assert_eq!(list.cursor(), Some(0));
-        // 选中的条目被挤掉，就没有选中项了。
-        list.select(2);
-        list.promote("d", 3);
+        // 选中的条目没了，就没有选中项了。
+        list.set_items(vec!["c", "b"]);
         assert_eq!(list.cursor(), None);
     }
 }

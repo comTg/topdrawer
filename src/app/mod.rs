@@ -3,17 +3,19 @@
 mod clipboard;
 mod files;
 mod icons;
+mod notes;
 mod panel;
 mod panes;
 mod settings;
 
 use std::{sync::Arc, time::Instant};
 
-use gpui::{ClipboardItem, Context, EventEmitter, Image, SharedString, Task};
+use gpui::{ClipboardItem, Context, EventEmitter, Image, Task};
 
 pub use clipboard::{ClipContent, ClipEntry, watch as watch_clipboard};
 pub use files::{FILE_ICON, Files};
 use icons::Icons;
+pub use notes::NotesPane;
 pub use panel::SLIDE;
 use panel::{Effect, PanelState};
 pub use panes::{ListPane, PaneKind, Panes};
@@ -21,7 +23,7 @@ pub use settings::{HISTORY_LIMITS, Preferences, Settings, ShortcutChanged};
 
 use crate::{
     platform::{FileOps, LoginItem, Trigger},
-    store::{Blobs, Store},
+    store::{Blobs, Session, Store},
 };
 
 /// 来源应用的图标在界面上的边长。
@@ -59,12 +61,10 @@ impl AppState {
             async {}
         })
         .detach();
+        let session = store.load_session();
+        let notes = Self::load_notes(&store, session.note.as_deref(), session.note_list_hidden);
         Self {
-            panes: Panes::new(
-                store.load_history(),
-                store.load_notes(),
-                store.load_focused(),
-            ),
+            panes: Panes::new(store.load_history(), notes, session.focused),
             panel: PanelState::new(),
             closing: None,
             app_icons: Icons::new(ops.clone(), APP_ICON),
@@ -99,23 +99,26 @@ impl AppState {
         let focused = self.panes.focused();
         update(&mut self.panes);
         if self.panes.focused() != focused {
-            self.store.save_focused(self.panes.focused());
+            self.save_session();
         }
         cx.notify();
     }
 
-    pub fn set_notes(&mut self, text: SharedString) {
-        self.store.save_notes(&text);
-        self.panes.notes.text = text;
+    fn save_session(&self) {
+        self.store.save_session(&Session {
+            focused: self.panes.focused(),
+            note: Some(self.panes.notes.current().id.clone()),
+            note_list_hidden: self.panes.notes.list_hidden(),
+        });
     }
 
-    /// 记一条剪贴板历史，放到最前面。
+    /// 记一条剪贴板历史，放到最前面，排在置顶的后面。
     fn record(&mut self, entry: ClipEntry, cx: &mut Context<Self>) {
-        if self.panes.clipboard.items().first() == Some(&entry) {
+        if self.panes.clipboard.newest() == Some(&entry) {
             return;
         }
         let limit = self.preferences.settings().history_limit;
-        let removed = self.panes.clipboard.promote(entry, limit);
+        let removed = self.panes.clipboard.record(entry, limit);
         self.forget_clips(&removed, cx);
         self.load_app_icons(cx);
     }
@@ -129,10 +132,22 @@ impl AppState {
         cx.notify();
     }
 
+    /// 置顶的留着。
     pub fn clear_history(&mut self, cx: &mut Context<Self>) {
-        let removed = self.panes.clipboard.items().to_vec();
-        self.panes.clipboard.set_items(Vec::new());
+        let removed = self.panes.clipboard.clear();
         self.forget_clips(&removed, cx);
+    }
+
+    pub fn delete_clip(&mut self, index: usize, cx: &mut Context<Self>) {
+        let removed = self.panes.clipboard.remove(index);
+        self.forget_clips(&removed, cx);
+    }
+
+    /// 置顶，已经置顶的就取消。
+    pub fn toggle_clip_pinned(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.panes.clipboard.toggle_pinned(index);
+        self.store.save_history(self.panes.clipboard.items());
+        cx.notify();
     }
 
     /// `⌫`：剪贴板历史直接删掉，文件移到废纸篓。
@@ -147,7 +162,7 @@ impl AppState {
         }
     }
 
-    /// 把历史里的一条写回剪贴板，移到最前，并收起面板，回到原来的应用就能粘贴。
+    /// 把历史里的一条写回剪贴板，当成刚复制的，并收起面板，回到原来的应用就能粘贴。
     pub fn copy_clip(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(mut entry) = self.panes.clipboard.items().get(index).cloned() else {
             return;
@@ -165,9 +180,9 @@ impl AppState {
         cx.write_to_clipboard(item);
         // 列表按时间排，移到最前面的就该是最新的时间。来源还是原来那个。
         entry.copied_at = Some(clipboard::now());
-        // 轮询随后会读到同一条内容，它已经在最前面，不会重复记。
-        self.record(entry, cx);
-        self.panes.clipboard.select(0);
+        // 轮询随后会读到同一条内容，它已经是最新的或者置顶的，不会重复记。
+        self.record(entry.clone(), cx);
+        self.panes.clipboard.select_where(|item| *item == entry);
         self.dismiss_panel(cx);
     }
 

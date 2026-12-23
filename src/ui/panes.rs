@@ -2,10 +2,11 @@
 
 use gpui::{
     AnyElement, Background, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle, Hsla,
-    MouseButton, MouseDownEvent, Rgba, SharedString, Stateful, div, img, linear_color_stop,
-    linear_gradient, prelude::*, px, relative,
+    MouseButton, MouseDownEvent, Rgba, ScrollHandle, SharedString, Stateful, div, img,
+    linear_color_stop, linear_gradient, prelude::*, px, relative,
 };
 use gpui_component::{
+    button::Button,
     input::{InputState, Textarea, TextareaState},
     native_menu::NativeMenu,
 };
@@ -14,12 +15,13 @@ use jiff::ZonedDateTime;
 use super::{
     drag::{DragPreview, DraggedFiles},
     header,
-    panel::{Activate, DROP_GROUP, Delete, PanelView, Reveal},
+    icon::{BUTTON_SIZE, ICON_SIZE, icon, icon_button},
+    panel::{Activate, DROP_GROUP, Delete, DeleteNote, PanelView, Reveal, TogglePinned},
     theme::Theme,
     time,
 };
 use crate::{
-    app::{APP_ICON, AppState, ClipContent, FILE_ICON, ListPane, PaneKind},
+    app::{APP_ICON, AppState, ClipContent, FILE_ICON, NotesPane, PaneKind},
     store::ShelfFile,
 };
 
@@ -29,14 +31,16 @@ const ROW_GROUP: &str = "row";
 const FADE_WIDTH: f32 = 32.;
 const THUMB_HEIGHT: f32 = 40.;
 const FILE_WIDTH: f32 = 104.;
+const NOTE_LIST_WIDTH: f32 = 160.;
 /// 一行最多看得到两三百字，长文本只排版开头这些。
 const PREVIEW_CHARS: usize = 400;
 
 pub fn render(
     state: &Entity<AppState>,
     handles: &[FocusHandle; 3],
-    notes: &Entity<TextareaState>,
+    editor: &Entity<TextareaState>,
     search: Option<&Entity<InputState>>,
+    hovered: Option<(PaneKind, usize)>,
     theme: Theme,
     cx: &Context<PanelView>,
 ) -> Vec<AnyElement> {
@@ -46,10 +50,11 @@ pub fn render(
         .zip(handles)
         .map(|(kind, handle)| {
             let focused = app.panes.focused() == kind;
+            let hovered = hovered.and_then(|(pane, index)| (pane == kind).then_some(index));
             let content = match kind {
-                PaneKind::Clipboard => clipboard(app, focused, theme, cx),
+                PaneKind::Clipboard => clipboard(app, focused, hovered, theme, cx),
                 PaneKind::Files => files(state, focused, theme, cx),
-                PaneKind::Notes => notes_editor(notes, theme),
+                PaneKind::Notes => notes(&app.panes.notes, editor, hovered, theme, cx),
             };
             div()
                 .debug_selector(|| format!("{kind:?}"))
@@ -73,15 +78,28 @@ pub fn render(
                         style.bg(theme.inactive_selection)
                     })
                 })
-                .child(header::render(kind, focused, search, theme, cx))
+                .child(header::render(
+                    kind,
+                    focused,
+                    search,
+                    &app.panes.notes,
+                    theme,
+                    cx,
+                ))
                 .child(div().flex_1().min_h_0().child(content))
                 .into_any_element()
         })
         .collect()
 }
 
-/// 一条一行：来源应用、内容、时间。
-fn clipboard(state: &AppState, focused: bool, theme: Theme, cx: &Context<PanelView>) -> AnyElement {
+/// 一条一行：来源应用、内容、时间。鼠标移上去，时间换成按钮。
+fn clipboard(
+    state: &AppState,
+    focused: bool,
+    hovered: Option<usize>,
+    theme: Theme,
+    cx: &Context<PanelView>,
+) -> AnyElement {
     let list = &state.panes.clipboard;
     let now = ZonedDateTime::now();
     let rows = list.visible().map(|(index, entry)| {
@@ -92,14 +110,7 @@ fn clipboard(state: &AppState, focused: bool, theme: Theme, cx: &Context<PanelVi
             .size(px(APP_ICON))
             .children(state.app_icon(entry).map(|icon| img(icon).size_full()));
         let content = match &entry.content {
-            ClipContent::Text { text } => {
-                let hover = if selected {
-                    colors.background
-                } else {
-                    theme.hover
-                };
-                single_line(preview(text), colors.background, hover).into_any_element()
-            }
+            ClipContent::Text { text } => single_line(preview(text), colors).into_any_element(),
             // 只给高度，宽度按比例算；给 `max_h` 的话宽度还是原图的，图会居中而不是靠左。
             ClipContent::Image { file } => img(state.blobs().thumbnail(file))
                 .my_1()
@@ -108,30 +119,27 @@ fn clipboard(state: &AppState, focused: bool, theme: Theme, cx: &Context<PanelVi
                 .rounded_sm()
                 .into_any_element(),
         };
-        let time = entry
-            .copied_at
-            .and_then(|at| time::label(at, &now))
-            .map(|time| {
+        let dim = if selected { colors.text } else { theme.dim };
+        let trailing = if hovered == Some(index) {
+            Some(clip_buttons(index, entry.pinned, dim, cx).into_any_element())
+        } else if entry.pinned {
+            // 和按钮里的图钉在同一个位置。
+            let pin = icon!("pin").size(px(ICON_SIZE)).text_color(dim);
+            Some(div().flex_none().child(pin).into_any_element())
+        } else {
+            let time = entry.copied_at.and_then(|at| time::label(at, &now));
+            time.map(|time| {
                 div()
                     .flex_none()
                     .text_size(px(11.))
-                    .text_color(if selected { colors.text } else { theme.dim })
+                    .text_color(dim)
                     .child(time)
-            });
-        div()
-            .id(index)
+                    .into_any_element()
+            })
+        };
+        let pinned = entry.pinned;
+        row(PaneKind::Clipboard, index, colors, cx)
             .debug_selector(|| format!("clip-{index}"))
-            .group(ROW_GROUP)
-            .min_h(px(ROW_HEIGHT))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_2()
-            .rounded_md()
-            .bg(colors.background)
-            .text_color(colors.text)
-            // 点一下就复制并收起，点之前要看得出会点中哪条。
-            .when(!selected, |row| row.hover(|style| style.bg(theme.hover)))
             .on_click(cx.listener(move |this, _, _, cx| this.copy_clip(index, cx)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -142,15 +150,95 @@ fn clipboard(state: &AppState, focused: bool, theme: Theme, cx: &Context<PanelVi
                     });
                     NativeMenu::new()
                         .menu("复制", Box::new(Activate))
+                        .menu(pin_label(pinned), Box::new(TogglePinned))
+                        .separator()
                         .menu("删除", Box::new(Delete))
                         .show(event.position, window, cx);
                 }),
             )
             .child(app)
             .child(div().flex_1().min_w_0().child(content))
-            .children(time)
+            .children(trailing)
     });
-    column("clipboard", list).children(rows).into_any_element()
+    scrolling("clipboard", list.scroll())
+        .children(rows)
+        .into_any_element()
+}
+
+/// 只画在鼠标所在的那一条上。
+fn clip_buttons(index: usize, pinned: bool, color: Rgba, cx: &Context<PanelView>) -> Div {
+    let button =
+        |id, icon, name, act| row_button(icon_button(id, icon, name, color), index, act, cx);
+    let pin = if pinned {
+        icon!("pin-off")
+    } else {
+        icon!("pin")
+    };
+    row_buttons()
+        .child(button(
+            "copy-clip",
+            icon!("copy"),
+            "复制",
+            |this, index, cx| this.copy_clip(index, cx),
+        ))
+        .child(button(
+            "delete-clip",
+            icon!("trash"),
+            "删除",
+            |this, index, cx| this.delete_clip(index, cx),
+        ))
+        .child(button(
+            "pin-clip",
+            pin,
+            pin_label(pinned),
+            |this, index, cx| this.toggle_clip_pinned(index, cx),
+        ))
+}
+
+/// 一行里最右边的一组按钮。
+fn row_buttons() -> Div {
+    div()
+        .flex_none()
+        .flex()
+        // 按钮比图标大一圈，让图标的右边和文字对齐。
+        .mr(px(-(BUTTON_SIZE - ICON_SIZE) / 2.))
+}
+
+/// 按钮在行里面，点它不能再算点了这一行。
+fn row_button(
+    button: Button,
+    index: usize,
+    act: fn(&mut PanelView, usize, &mut Context<PanelView>),
+    cx: &Context<PanelView>,
+) -> Button {
+    button.on_click(cx.listener(move |this, _, _, cx| {
+        cx.stop_propagation();
+        act(this, index, cx);
+    }))
+}
+
+/// 剪贴板和笔记列表里的一行。
+fn row(kind: PaneKind, index: usize, colors: ItemColors, cx: &Context<PanelView>) -> Stateful<Div> {
+    div()
+        .id(index)
+        .group(ROW_GROUP)
+        .min_h(px(ROW_HEIGHT))
+        .px_2()
+        .flex()
+        .items_center()
+        .gap_2()
+        .rounded_md()
+        .bg(colors.background)
+        .text_color(colors.text)
+        // 点一下就生效，点之前要看得出会点中哪条。
+        .hover(|style| style.bg(colors.hover))
+        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+            this.hover(kind, index, *hovered, cx);
+        }))
+}
+
+fn pin_label(pinned: bool) -> &'static str {
+    if pinned { "取消置顶" } else { "置顶" }
 }
 
 /// 图标网格。
@@ -256,20 +344,12 @@ fn files(
             .child(icon)
             .child(name)
     });
-    let notice = app.files().notice().map(|notice| {
-        div()
-            .flex_none()
-            .px_4()
-            .py_2()
-            .text_color(theme.notice)
-            .child(notice)
-    });
     div()
         .size_full()
         .flex()
         .flex_col()
         .child(
-            column("files", list)
+            scrolling("files", list.scroll())
                 .min_h_0()
                 .flex()
                 .flex_wrap()
@@ -278,8 +358,18 @@ fn files(
                 .gap_1()
                 .children(cells),
         )
-        .children(notice)
+        .children(app.files().notice().map(|text| notice(text, theme)))
         .into_any_element()
+}
+
+/// 栏底部的提示。
+fn notice(text: SharedString, theme: Theme) -> Div {
+    div()
+        .flex_none()
+        .px_4()
+        .py_2()
+        .text_color(theme.notice)
+        .child(text)
 }
 
 fn dragged<'a>(app: &AppState, files: impl Iterator<Item = &'a ShelfFile>) -> DraggedFiles {
@@ -298,14 +388,91 @@ fn dragged<'a>(app: &AppState, files: impl Iterator<Item = &'a ShelfFile>) -> Dr
     }
 }
 
-fn notes_editor(notes: &Entity<TextareaState>, theme: Theme) -> AnyElement {
+fn notes(
+    notes: &NotesPane,
+    editor: &Entity<TextareaState>,
+    hovered: Option<usize>,
+    theme: Theme,
+    cx: &Context<PanelView>,
+) -> AnyElement {
+    let list = notes
+        .shows_list()
+        .then(|| note_list(notes, hovered, theme, cx));
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .children(list)
+                .child(div().flex_1().min_w_0().child(note_editor(editor, theme))),
+        )
+        .children(notes.error().map(|text| notice(text, theme)))
+        .into_any_element()
+}
+
+fn note_list(
+    notes: &NotesPane,
+    hovered: Option<usize>,
+    theme: Theme,
+    cx: &Context<PanelView>,
+) -> Stateful<Div> {
+    let rows = notes.all().iter().enumerate().map(|(index, note)| {
+        // 打字的地方在右边，这里不用有焦点的颜色。
+        let colors = ItemColors::new(index == notes.current_index(), false, theme);
+        let title = match note.title() {
+            Some(title) => single_line(preview(title), colors),
+            None => single_line("新笔记".into(), colors).text_color(theme.dim),
+        };
+        let delete = (hovered == Some(index)).then(|| {
+            let button = icon_button("delete-note", icon!("trash"), "移到废纸篓", theme.dim);
+            row_buttons().child(row_button(
+                button,
+                index,
+                |this, index, cx| {
+                    this.state()
+                        .update(cx, |state, cx| state.delete_note(index, cx));
+                },
+                cx,
+            ))
+        });
+        row(PaneKind::Notes, index, colors, cx)
+            .debug_selector(|| format!("note-{index}"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.state()
+                    .update(cx, |state, cx| state.open_note(index, cx));
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, event: &MouseDownEvent, window, cx| {
+                    NativeMenu::new()
+                        .menu("移到废纸篓", Box::new(DeleteNote { index }))
+                        .show(event.position, window, cx);
+                }),
+            )
+            .child(div().flex_1().min_w_0().child(title))
+            .children(delete)
+    });
+    scrolling("note-list", notes.list_scroll())
+        .debug_selector(|| "note-list".into())
+        .flex_none()
+        .w(px(NOTE_LIST_WIDTH))
+        .border_r_1()
+        .border_color(theme.divider)
+        .children(rows)
+}
+
+fn note_editor(editor: &Entity<TextareaState>, theme: Theme) -> AnyElement {
     div()
         .size_full()
         .py_1()
         // 输入框自己还有边距，合起来和标题的图标对齐。
         .px(px(6.))
         .child(
-            Textarea::new(notes)
+            Textarea::new(editor)
                 .appearance(false)
                 .h(relative(1.))
                 .text_size(px(13.))
@@ -315,20 +482,22 @@ fn notes_editor(notes: &Entity<TextareaState>, theme: Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// 会滚动的一栏。直接放在里面的每个子元素对应一条。
-fn column<T: Clone + PartialEq>(id: &'static str, list: &ListPane<T>) -> Stateful<Div> {
+/// 会滚动的列表。直接放在里面的每个子元素对应一条。
+fn scrolling(id: &'static str, scroll: &ScrollHandle) -> Stateful<Div> {
     div()
         .id(id)
         .size_full()
         .p_2()
         .overflow_y_scroll()
-        .track_scroll(list.scroll())
+        .track_scroll(scroll)
 }
 
 /// 一条的颜色，两种列表通用。
 #[derive(Clone, Copy)]
 struct ItemColors {
     background: Rgba,
+    /// 鼠标移上去的底色，选中的不变。
+    hover: Rgba,
     text: Rgba,
 }
 
@@ -339,7 +508,11 @@ impl ItemColors {
             (true, false) => (theme.inactive_selection, theme.text),
             (false, _) => (theme.background, theme.text),
         };
-        Self { background, text }
+        Self {
+            background,
+            hover: if selected { background } else { theme.hover },
+            text,
+        }
     }
 }
 
@@ -383,11 +556,11 @@ fn shorten(name: &SharedString) -> SharedString {
     format!("{}…{}", head.trim_end(), tail.trim_start()).into()
 }
 
-/// 单行文字，超长的部分在右侧渐隐。`background` 和 `hover` 是所在那一行的底色。
+/// 单行文字，超长的部分在右侧渐隐。`colors` 是所在那一行的。
 ///
 /// 不用 `truncate()` 的省略号：GPUI 0.3.0 逐字量宽度再相加，中文标点单独量只有半宽，
 /// 总宽偏小，省略号会落在可见范围外面。
-fn single_line(text: SharedString, background: Rgba, hover: Rgba) -> Div {
+fn single_line(text: SharedString, colors: ItemColors) -> Div {
     div()
         .relative()
         .w_full()
@@ -401,8 +574,8 @@ fn single_line(text: SharedString, background: Rgba, hover: Rgba) -> Div {
                 .right_0()
                 .h_full()
                 .w(px(FADE_WIDTH))
-                .bg(fade_to(background))
-                .group_hover(ROW_GROUP, |style| style.bg(fade_to(hover))),
+                .bg(fade_to(colors.background))
+                .group_hover(ROW_GROUP, |style| style.bg(fade_to(colors.hover))),
         )
 }
 

@@ -1,9 +1,9 @@
-use std::time::Instant;
+use std::{path::PathBuf, time::Instant};
 
 use gpui::{
-    App, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, KeyBinding, Render, Task,
-    Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, actions, div, point, prelude::*, px, relative, size,
+    Action, App, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, KeyBinding,
+    Render, Subscription, Task, Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, actions, div, point, prelude::*, px, relative, size,
 };
 
 use gpui_component::input::{InputEvent, InputState, TextareaState};
@@ -32,10 +32,21 @@ actions!(
         Activate,
         Delete,
         Reveal,
+        TogglePinned,
         OpenSearch,
-        CloseSearch
+        CloseSearch,
+        NewNote,
+        NextNote,
+        PreviousNote
     ]
 );
+
+/// 右键点的那份笔记。不用 [`Delete`]：它绑着 `⌫`，写笔记时不能碰。
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = panel, no_json)]
+pub(super) struct DeleteNote {
+    pub index: usize,
+}
 
 pub fn init(state: &Entity<AppState>, cx: &mut App) {
     cx.subscribe(state, |state, event: &OpenPanel, cx| {
@@ -70,6 +81,9 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-tab", FocusPrevious, Some("Panel > Input")),
         KeyBinding::new("cmd-f", OpenSearch, context),
         KeyBinding::new("cmd-f", OpenSearch, Some("Panel > Input")),
+        KeyBinding::new("cmd-n", NewNote, context),
+        KeyBinding::new("ctrl-tab", NextNote, context),
+        KeyBinding::new("ctrl-shift-tab", PreviousNote, context),
     ]);
     // 搜索框里只有打字归输入框，上下、回车和 `Esc` 都归列表。
     let search = format!("{SEARCH_CONTEXT} > Input");
@@ -128,9 +142,11 @@ pub struct PanelView {
     pub(super) theme: Theme,
     /// 顺序和 [`PaneKind::ALL`] 一致。
     pane_focus: [FocusHandle; 3],
-    pub(super) notes: Entity<TextareaState>,
+    editor: NoteEditor,
     /// 正在搜索历史时的输入框。
     search: Option<Entity<InputState>>,
+    /// 鼠标在哪一栏的第几条上，那一条显示按钮。
+    hovered: Option<(PaneKind, usize)>,
     /// 窗口刚建好时还不是激活状态，不能当成失焦。
     was_active: bool,
     has_shadow: bool,
@@ -145,9 +161,10 @@ impl PanelView {
     ) -> Self {
         cx.observe_in(&state, window, |this, state, window, cx| {
             if state.read(cx).panel().is_closed() {
-                this.keep_notes_position(cx);
+                this.keep_note_position(cx);
                 window.remove_window();
             } else {
+                this.sync_editor(window, cx);
                 this.sync_focus(window, cx);
                 cx.notify();
             }
@@ -168,25 +185,18 @@ impl PanelView {
             });
         });
 
-        let notes = open_notes(&state, window, cx);
-        cx.subscribe(&notes, |this, notes, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                let text = notes.read(cx).value();
-                this.state.update(cx, |state, _| state.set_notes(text));
-            }
-        })
-        .detach();
-
+        let editor = NoteEditor::open(&state, window, cx);
         let pane_focus = PaneKind::ALL.map(|kind| match kind {
             PaneKind::Clipboard | PaneKind::Files => cx.focus_handle(),
-            PaneKind::Notes => notes.focus_handle(cx),
+            PaneKind::Notes => editor.input.focus_handle(cx),
         });
         let this = Self {
             state,
             theme: Theme::apply(window.appearance(), cx),
             pane_focus,
-            notes,
+            editor,
             search: None,
+            hovered: None,
             was_active: false,
             has_shadow: false,
         };
@@ -199,14 +209,26 @@ impl PanelView {
         cx.notify();
     }
 
-    /// 窗口关掉后输入框就没了，记下光标和滚动位置，下次打开时恢复。
-    fn keep_notes_position(&self, cx: &mut Context<Self>) {
-        let notes = self.notes.read(cx);
-        let (selection, scroll) = (notes.selected_range(), notes.scroll_offset());
+    /// 输入框要没了，记下光标和滚动位置，下次打开这份笔记时恢复。
+    fn keep_note_position(&self, cx: &mut Context<Self>) {
+        let input = self.editor.input.read(cx);
+        let (selection, scroll) = (input.selected_range(), input.scroll_offset());
         self.state.update(cx, |state, _| {
-            state.panes.notes.selection = selection;
-            state.panes.notes.scroll = scroll;
+            if let Some(note) = state.panes.notes.find_mut(&self.editor.id) {
+                note.selection = selection;
+                note.scroll = scroll;
+            }
         });
+    }
+
+    /// 换了一份笔记，输入框跟着换。
+    fn sync_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).panes.notes.current().id == self.editor.id {
+            return;
+        }
+        self.keep_note_position(cx);
+        self.editor = NoteEditor::open(&self.state, window, cx);
+        self.pane_focus[PaneKind::Notes as usize] = self.editor.input.focus_handle(cx);
     }
 
     /// 焦点以状态为准，窗口跟着它走。
@@ -284,6 +306,45 @@ impl PanelView {
             .update(cx, |state, cx| state.copy_clip(index, cx));
     }
 
+    pub fn delete_clip(&self, index: usize, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.delete_clip(index, cx));
+    }
+
+    pub fn toggle_clip_pinned(&self, index: usize, cx: &mut Context<Self>) {
+        self.state
+            .update(cx, |state, cx| state.toggle_clip_pinned(index, cx));
+    }
+
+    /// 从一条移到另一条时，「离开」可能比「进入」晚到，不能把新的清掉。
+    pub(super) fn hover(
+        &mut self,
+        kind: PaneKind,
+        index: usize,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if hovered {
+            self.hovered = Some((kind, index));
+        } else if self.hovered == Some((kind, index)) {
+            self.hovered = None;
+        }
+        cx.notify();
+    }
+
+    /// 鼠标下面的那条被删掉或筛掉时，不会再收到「离开」。
+    fn forget_missing_hover(&mut self, cx: &Context<Self>) {
+        let panes = &self.state.read(cx).panes;
+        self.hovered.take_if(|(kind, hovered)| match kind {
+            PaneKind::Clipboard => !panes
+                .clipboard
+                .visible()
+                .any(|(index, _)| index == *hovered),
+            PaneKind::Notes => !panes.notes.shows_list() || *hovered >= panes.notes.all().len(),
+            PaneKind::Files => true,
+        });
+    }
+
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.is_window_active() {
             self.was_active = true;
@@ -294,23 +355,43 @@ impl PanelView {
     }
 }
 
-fn open_notes(
-    state: &Entity<AppState>,
-    window: &mut Window,
-    cx: &mut Context<PanelView>,
-) -> Entity<TextareaState> {
-    let notes = &state.read(cx).panes.notes;
-    let (text, selection, scroll) = (notes.text.clone(), notes.selection.clone(), notes.scroll);
-    cx.new(|cx| {
-        let mut notes = TextareaState::new(window, cx).default_value(text);
-        notes.set_selected_range(selection, cx);
-        notes.set_scroll_offset(scroll, cx);
-        notes
-    })
+/// 正在编辑的那份笔记。每份用新的输入框，撤销才不会串到别的笔记上。
+struct NoteEditor {
+    id: PathBuf,
+    input: Entity<TextareaState>,
+    _changes: Subscription,
+}
+
+impl NoteEditor {
+    fn open(state: &Entity<AppState>, window: &mut Window, cx: &mut Context<PanelView>) -> Self {
+        let note = state.read(cx).panes.notes.current();
+        let id = note.id.clone();
+        let (text, selection, scroll) = (note.text.clone(), note.selection.clone(), note.scroll);
+        let input = cx.new(|cx| {
+            let mut input = TextareaState::new(window, cx).default_value(text);
+            input.set_selected_range(selection, cx);
+            input.set_scroll_offset(scroll, cx);
+            input
+        });
+        let changed = id.clone();
+        let changes = cx.subscribe(&input, move |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let text = input.read(cx).value();
+                this.state
+                    .update(cx, |state, cx| state.set_note(&changed, text, cx));
+            }
+        });
+        Self {
+            id,
+            input,
+            _changes: changes,
+        }
+    }
 }
 
 impl Render for PanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.forget_missing_hover(cx);
         let now = Instant::now();
         let theme = self.theme;
         let state = self.state.read(cx);
@@ -322,8 +403,9 @@ impl Render for PanelView {
         let columns = panes::render(
             &self.state,
             &self.pane_focus,
-            &self.notes,
+            &self.editor.input,
             self.search.as_ref(),
+            self.hovered,
             theme,
             cx,
         );
@@ -361,6 +443,25 @@ impl Render for PanelView {
             }))
             .on_action(cx.listener(|this, _: &Delete, _, cx| {
                 this.state.update(cx, AppState::delete_selection);
+            }))
+            .on_action(cx.listener(|this, _: &TogglePinned, _, cx| {
+                let selected = this.state.read(cx).panes.clipboard.cursor();
+                if let Some(index) = selected {
+                    this.toggle_clip_pinned(index, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewNote, _, cx| {
+                this.state.update(cx, AppState::new_note);
+            }))
+            .on_action(cx.listener(|this, _: &NextNote, _, cx| {
+                this.state.update(cx, AppState::open_next_note);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousNote, _, cx| {
+                this.state.update(cx, AppState::open_previous_note);
+            }))
+            .on_action(cx.listener(|this, action: &DeleteNote, _, cx| {
+                this.state
+                    .update(cx, |state, cx| state.delete_note(action.index, cx));
             }))
             .on_action(cx.listener(|this, _: &Reveal, _, cx| {
                 this.state

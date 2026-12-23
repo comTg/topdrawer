@@ -3,6 +3,7 @@
 //! 全是普通文件，放在一个目录里。剪贴板和笔记可能有隐私内容，目录和文件都只有本人能读。
 
 mod blobs;
+mod notes;
 mod saver;
 mod shelf;
 
@@ -21,6 +22,7 @@ use serde::{Deserialize, Serialize};
 pub use blobs::Blobs;
 #[cfg(test)]
 pub use blobs::tests::png;
+pub use notes::NoteFiles;
 use saver::Saver;
 pub use shelf::{Shelf, ShelfFile};
 
@@ -28,7 +30,7 @@ use crate::app::{ClipEntry, PaneKind, Settings};
 
 pub struct Store {
     history: Saver,
-    notes: Saver,
+    notes: NoteFiles,
     session: Saver,
     settings: Saver,
     blobs: Blobs,
@@ -38,9 +40,14 @@ pub struct Store {
 }
 
 /// 重启后要恢复的界面状态。
-#[derive(Serialize, Deserialize)]
-struct Session {
-    focused: PaneKind,
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    pub focused: PaneKind,
+    /// 正在看哪份笔记，见 [`NoteFiles`]。
+    #[serde(default)]
+    pub note: Option<PathBuf>,
+    #[serde(default)]
+    pub note_list_hidden: bool,
 }
 
 impl Store {
@@ -59,7 +66,7 @@ impl Store {
         let saver = |name: &str| Saver::new(dir.join(name), executor.clone());
         Ok(Self {
             history: saver("clipboard/history.json"),
-            notes: saver("notes.md"),
+            notes: NoteFiles::open(dir, executor)?,
             session: saver("session.json"),
             settings: saver("settings.json"),
             blobs: Blobs::new(dir.join("clipboard/blobs")),
@@ -91,20 +98,20 @@ impl Store {
         self.history.save_json(&entries);
     }
 
-    pub fn load_notes(&self) -> String {
-        load(self.notes.path(), |bytes| Ok(String::from_utf8(bytes)?)).unwrap_or_default()
+    pub fn notes(&self) -> &NoteFiles {
+        &self.notes
     }
 
-    pub fn save_notes(&self, text: &str) {
-        self.notes.save(text.as_bytes().to_vec());
+    pub fn notes_mut(&mut self) -> &mut NoteFiles {
+        &mut self.notes
     }
 
-    pub fn load_focused(&self) -> Option<PaneKind> {
-        load_json(self.session.path()).map(|session: Session| session.focused)
+    pub fn load_session(&self) -> Session {
+        load_json(self.session.path()).unwrap_or_default()
     }
 
-    pub fn save_focused(&self, focused: PaneKind) {
-        self.session.save_json(&Session { focused });
+    pub fn save_session(&self, session: &Session) {
+        self.session.save_json(session);
     }
 
     pub fn load_settings(&self) -> Settings {
@@ -117,9 +124,10 @@ impl Store {
 
     /// 把还没写的都写掉，退出前调用。
     pub fn flush(&self) {
-        for saver in [&self.history, &self.notes, &self.session, &self.settings] {
+        for saver in [&self.history, &self.session, &self.settings] {
             saver.flush();
         }
+        self.notes.flush();
     }
 }
 
@@ -183,17 +191,36 @@ mod tests {
     fn everything_survives_a_round_trip(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let entries = [ClipEntry::text("第一条\n带换行"), ClipEntry::text("b")];
-        let store = open(dir.path(), cx);
+        let session = || Session {
+            focused: PaneKind::Notes,
+            note: Some("notes/a.md".into()),
+            note_list_hidden: true,
+        };
+        let mut store = open(dir.path(), cx);
         store.save_history(&entries);
-        store.save_notes("# 笔记\n中文");
-        store.save_focused(PaneKind::Notes);
+        store
+            .notes_mut()
+            .save(Path::new("notes/a.md"), "# 笔记\n中文");
+        store.save_session(&session());
         store.flush();
         drop(store);
 
         let store = open(dir.path(), cx);
         assert_eq!(store.load_history(), entries);
-        assert_eq!(store.load_notes(), "# 笔记\n中文");
-        assert_eq!(store.load_focused(), Some(PaneKind::Notes));
+        assert_eq!(
+            store.notes().load(),
+            [("notes/a.md".into(), "# 笔记\n中文".into())]
+        );
+        assert_eq!(store.load_session(), session());
+    }
+
+    #[gpui::test]
+    fn sessions_from_older_versions_still_load(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("session.json"), r#"{"focused":"notes"}"#).unwrap();
+        let session = open(dir.path(), cx).load_session();
+        assert_eq!(session.focused, PaneKind::Notes);
+        assert_eq!((session.note, session.note_list_hidden), (None, false));
     }
 
     #[gpui::test]
@@ -201,8 +228,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = open(&dir.path().join("还没有的目录"), cx);
         assert!(store.load_history().is_empty());
-        assert_eq!(store.load_notes(), "");
-        assert_eq!(store.load_focused(), None);
+        assert!(store.notes().load().is_empty());
+        assert_eq!(store.load_session(), Session::default());
     }
 
     #[gpui::test]
@@ -225,10 +252,10 @@ mod tests {
     #[gpui::test]
     fn unreadable_files_are_set_aside(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let store = open(dir.path(), cx);
+        let mut store = open(dir.path(), cx);
         fs::write(dir.path().join("notes.md"), [0xff, 0xfe, 0x00]).unwrap();
-        assert_eq!(store.load_notes(), "");
-        store.save_notes("新的");
+        assert!(store.notes().load().is_empty());
+        store.notes_mut().save(Path::new("notes.md"), "新的");
         store.flush();
 
         let kept = fs::read_dir(dir.path())
@@ -243,11 +270,12 @@ mod tests {
     fn files_are_private(cx: &mut TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("topdrawer");
-        let store = open(&dir, cx);
-        store.save_notes("秘密");
+        let mut store = open(&dir, cx);
+        store.notes_mut().save(Path::new("notes/a.md"), "秘密");
         store.flush();
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&dir), 0o700);
-        assert_eq!(mode(&dir.join("notes.md")), 0o600);
+        assert_eq!(mode(&dir.join("notes")), 0o700);
+        assert_eq!(mode(&dir.join("notes/a.md")), 0o600);
     }
 }
