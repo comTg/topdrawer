@@ -1,8 +1,7 @@
+# 只检查 PR。推送到 main 不检查，提交前在本地跑，见 CLAUDE.md「一步做完的标准」。
 name: ci
 
 on:
-  push:
-    branches: [main]
   pull_request:
 
 permissions:
