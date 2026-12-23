@@ -3,7 +3,9 @@
 mod clipboard;
 mod file_ops;
 mod panel_window;
+mod screen;
 mod status_item;
+mod top_edge;
 mod trigger;
 
 pub use clipboard::MacClipboardWatcher;

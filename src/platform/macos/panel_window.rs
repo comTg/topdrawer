@@ -1,23 +1,18 @@
 use anyhow::{Context as _, bail};
 use gpui::{DisplayId, Window};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{
-    NSApplication, NSEvent, NSScreen, NSView, NSWindowAnimationBehavior, NSWindowStyleMask,
-};
-use objc2_foundation::{NSNumber, NSPointInRect, ns_string};
+use objc2_app_kit::{NSApplication, NSView, NSWindowAnimationBehavior, NSWindowStyleMask};
+use objc2_foundation::{NSNumber, ns_string};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use super::screen;
 use crate::platform::PanelWindow;
 
 pub struct MacPanelWindow;
 
 impl PanelWindow for MacPanelWindow {
     fn display_under_pointer() -> Option<DisplayId> {
-        let main_thread = MainThreadMarker::new()?;
-        let pointer = NSEvent::mouseLocation();
-        let screen = NSScreen::screens(main_thread)
-            .into_iter()
-            .find(|screen| NSPointInRect(pointer, screen.frame()))?;
+        let screen = screen::under_pointer(MainThreadMarker::new()?)?;
         // GPUI 的 DisplayId 就是 CGDirectDisplayID，也就是这个键里的数字。
         let id = screen
             .deviceDescription()
@@ -45,6 +40,7 @@ impl PanelWindow for MacPanelWindow {
         window.makeFirstResponder(Some(view));
         Ok(())
     }
+
     fn unhide() {
         if let Some(main_thread) = MainThreadMarker::new() {
             let app = NSApplication::sharedApplication(main_thread);

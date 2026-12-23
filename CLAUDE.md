@@ -25,7 +25,8 @@ topdrawer（工作名）：仿 Unclutter 的下拉面板，从屏幕顶端拉出
 | `src/store/` | 持久化：剪贴板历史、笔记、文件暂存目录 |
 | `src/platform/` | 平台接口（trait）和 `macos/` 实现 |
 | `docs/` | 方案和设计文档 |
-| `scripts/` | 打包、验证用的脚本 |
+| `scripts/` | 打包、画图标、验证用的脚本 |
+| `assets/` | 图标，由 `scripts/draw-icons.swift` 生成，不手改 |
 | `.github/workflows/` | 检查（`ci.yml`）和发布（`release.yml`） |
 
 ## 规则
@@ -47,6 +48,7 @@ cargo test                # 单元测试和视图测试，不弹窗口
 cargo test screenshot -- --ignored   # 离屏截图，存到 target/screenshots/
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+scripts/bundle.sh         # 打成 target/bundle/topdrawer.app
 ```
 
 本机只装了 Command Line Tools，没有完整 Xcode，所以 `gpui_platform` 必须开 `runtime_shaders`，否则构建时找不到 `metal` 编译器。

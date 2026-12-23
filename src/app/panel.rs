@@ -46,13 +46,20 @@ impl PanelState {
 
     pub fn toggle(&mut self, now: Instant) -> Effect {
         match self.phase {
+            Phase::Open => self.dismiss(now),
+            Phase::Closed | Phase::Closing => self.open(now),
+        }
+    }
+
+    pub fn open(&mut self, now: Instant) -> Effect {
+        match self.phase {
             Phase::Closed => {
                 self.phase = Phase::Open;
                 // 建窗口要时间，等第一帧出来再开始滑，见 `window_shown`。
                 self.slide = Slide::at_rest(0.);
                 Effect::OpenWindow
             }
-            Phase::Open => self.dismiss(now),
+            Phase::Open => Effect::None,
             Phase::Closing => {
                 self.phase = Phase::Open;
                 self.slide.aim(1., now);
@@ -224,6 +231,17 @@ mod tests {
         // 已经取消的收起计时器就算晚到，也不能把面板关掉。
         panel.finish_closing();
         assert!(!panel.is_closed());
+    }
+
+    #[test]
+    fn open_never_closes() {
+        let start = Instant::now();
+        let mut panel = PanelState::new();
+        assert_eq!(panel.open(start), Effect::OpenWindow);
+        assert_eq!(panel.open(start), Effect::None);
+        panel.window_shown(start);
+        panel.dismiss(start + SLIDE);
+        assert_eq!(panel.open(start + SLIDE), Effect::CancelClosing);
     }
 
     #[test]

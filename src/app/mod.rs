@@ -157,13 +157,21 @@ impl AppState {
     pub fn toggle_panel(&mut self, requested_at: Instant, cx: &mut Context<Self>) {
         let effect = self.panel.toggle(Instant::now());
         log::debug!("切换面板 {effect:?}");
-        match effect {
-            Effect::OpenWindow => {
-                self.refresh_files(cx);
-                cx.emit(OpenPanel { requested_at });
-            }
-            effect => self.apply(effect, cx),
+        self.show(effect, requested_at, cx);
+    }
+
+    pub fn open_panel(&mut self, requested_at: Instant, cx: &mut Context<Self>) {
+        let effect = self.panel.open(Instant::now());
+        log::debug!("打开面板 {effect:?}");
+        self.show(effect, requested_at, cx);
+    }
+
+    fn show(&mut self, effect: Effect, requested_at: Instant, cx: &mut Context<Self>) {
+        if effect == Effect::OpenWindow {
+            self.refresh_files(cx);
+            cx.emit(OpenPanel { requested_at });
         }
+        self.apply(effect, cx);
     }
 
     pub fn dismiss_panel(&mut self, cx: &mut Context<Self>) {

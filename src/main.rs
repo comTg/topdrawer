@@ -51,6 +51,10 @@ fn start(cx: &mut App) {
                 PlatformEvent::TogglePanel { at } => {
                     state.update(cx, |state, cx| state.toggle_panel(at, cx));
                 }
+                PlatformEvent::OpenPanel { at } => {
+                    state.update(cx, |state, cx| state.open_panel(at, cx));
+                }
+                PlatformEvent::ClosePanel => state.update(cx, AppState::dismiss_panel),
                 PlatformEvent::ClearClipboardHistory => {
                     state.update(cx, AppState::clear_history);
                 }

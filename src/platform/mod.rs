@@ -10,14 +10,21 @@ use gpui::{DisplayId, Image, Window};
 /// 平台层发给应用的事件。
 #[derive(Clone, Copy, Debug)]
 pub enum PlatformEvent {
-    TogglePanel { at: Instant },
+    TogglePanel {
+        at: Instant,
+    },
+    /// 已经打开时什么都不用做。
+    OpenPanel {
+        at: Instant,
+    },
+    ClosePanel,
     ClearClipboardHistory,
     Quit,
 }
 
 pub type EventSender = UnboundedSender<PlatformEvent>;
 
-/// 全局快捷键（以后加顶端滚动）。存活期间有效。
+/// 全局快捷键、顶端滚动、拖着文件到顶端。存活期间有效。
 pub trait Trigger: Sized {
     fn start(events: EventSender) -> anyhow::Result<Self>;
 }
