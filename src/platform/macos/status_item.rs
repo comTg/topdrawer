@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
     menu::{
-        Menu, MenuEvent, MenuItem,
+        Menu, MenuEvent, MenuItem, PredefinedMenuItem,
         accelerator::{Accelerator, Code, Modifiers},
     },
 };
@@ -12,6 +12,7 @@ use tray_icon::{
 use crate::platform::{EventSender, PlatformEvent, StatusItem};
 
 const TOGGLE: &str = "toggle";
+const CLEAR: &str = "clear";
 const QUIT: &str = "quit";
 
 pub struct MacStatusItem {
@@ -24,6 +25,8 @@ impl StatusItem for MacStatusItem {
         let shortcut = Accelerator::new(Modifiers::CONTROL | Modifiers::ALT, Code::KeyD);
         let menu = Menu::with_items(&[
             &MenuItem::with_id(TOGGLE, "显示/隐藏", true, Some(shortcut)),
+            &MenuItem::with_id(CLEAR, "清空剪贴板历史", true, None),
+            &PredefinedMenuItem::separator(),
             &MenuItem::with_id(QUIT, "退出", true, None),
         ])
         .context("创建菜单失败")?;
@@ -36,6 +39,7 @@ impl StatusItem for MacStatusItem {
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
             let event = match event.id().as_ref() {
                 TOGGLE => PlatformEvent::TogglePanel { at: Instant::now() },
+                CLEAR => PlatformEvent::ClearClipboardHistory,
                 QUIT => PlatformEvent::Quit,
                 _ => return,
             };

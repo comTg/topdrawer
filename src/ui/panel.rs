@@ -1,20 +1,22 @@
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, Focusable, KeyBinding, Render, Task, Window,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
+    App, Bounds, Context, Entity, ExternalPaths, FocusHandle, Focusable, KeyBinding, Render, Task,
+    Window, WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, actions, div, point, prelude::*, px, relative, size,
 };
 
 use gpui_component::input::{InputEvent, TextareaState};
 
-use super::{panes, theme::Theme};
+use super::{drag::DraggedFiles, panes, theme::Theme};
 use crate::{
     app::{AppState, OpenPanel, PaneKind, Panes},
     platform::{MacPanelWindow, PanelWindow},
 };
 
 pub(super) const PANEL_HEIGHT: f32 = 280.;
+/// 拖着文件经过面板时，文件栏跟着亮起来。
+pub(super) const DROP_GROUP: &str = "panel";
 
 actions!(
     panel,
@@ -24,7 +26,9 @@ actions!(
         FocusPrevious,
         SelectNext,
         SelectPrevious,
-        Activate
+        Activate,
+        Delete,
+        Reveal
     ]
 );
 
@@ -52,6 +56,8 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("down", SelectNext, context),
         KeyBinding::new("up", SelectPrevious, context),
         KeyBinding::new("enter", Activate, context),
+        KeyBinding::new("backspace", Delete, context),
+        KeyBinding::new("cmd-backspace", Delete, context),
         // 输入框自己把 Tab 绑成缩进，在这里改回切换栏，否则进了笔记就出不来。
         KeyBinding::new("tab", FocusNext, Some("Panel > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("Panel > Input")),
@@ -64,6 +70,7 @@ fn open_window(
     requested_at: Instant,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<PanelView>>> {
+    MacPanelWindow::unhide();
     let displays = cx.displays();
     let under_pointer = MacPanelWindow::display_under_pointer();
     let Some(display) = displays
@@ -119,6 +126,7 @@ impl PanelView {
             if state.read(cx).panel().is_closed() {
                 this.keep_notes_position(cx);
                 window.remove_window();
+                MacPanelWindow::return_focus();
             } else {
                 this.sync_focus(window, cx);
                 cx.notify();
@@ -196,6 +204,10 @@ impl PanelView {
             .update(cx, |state, cx| state.update_panes(cx, update));
     }
 
+    pub fn activate_selection(&self, cx: &mut Context<Self>) {
+        self.state.update(cx, AppState::activate_selection);
+    }
+
     pub fn copy_clip(&self, index: usize, cx: &mut Context<Self>) {
         self.state
             .update(cx, |state, cx| state.copy_clip(index, cx));
@@ -206,7 +218,7 @@ impl PanelView {
             self.was_active = true;
         } else if self.was_active {
             log::debug!("面板失焦");
-            self.state.update(cx, AppState::dismiss_panel);
+            self.state.update(cx, AppState::panel_blurred);
         }
     }
 }
@@ -230,13 +242,12 @@ impl Render for PanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
         let theme = self.theme;
-        let state = self.state.clone();
-        let state = state.read(cx);
+        let state = self.state.read(cx);
         let hidden_fraction = 1. - state.panel().visible_fraction(now);
         if state.panel().is_sliding(now) {
             window.request_animation_frame();
         }
-        let columns = panes::render(state, &self.pane_focus, &self.notes, theme, cx);
+        let columns = panes::render(&self.state, &self.pane_focus, &self.notes, theme, cx);
 
         div()
             .key_context("Panel")
@@ -257,6 +268,23 @@ impl Render for PanelView {
             }))
             .on_action(cx.listener(|this, _: &Activate, _, cx| {
                 this.state.update(cx, AppState::activate_selection);
+            }))
+            .on_action(cx.listener(|this, _: &Delete, _, cx| {
+                this.state.update(cx, AppState::delete_selection);
+            }))
+            .on_action(cx.listener(|this, _: &Reveal, _, cx| {
+                this.state
+                    .update(cx, |state, cx| state.reveal_selected_file(cx));
+            }))
+            // 整个面板都能接文件，不用对准文件栏。
+            .group(DROP_GROUP)
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                let paths = paths.paths().to_vec();
+                this.state
+                    .update(cx, |state, cx| state.import_files(paths, cx));
+            }))
+            .on_drop(cx.listener(|this, _: &DraggedFiles, _, cx| {
+                this.state.update(cx, |state, _| state.drag_returned());
             }))
             .size_full()
             .overflow_hidden()

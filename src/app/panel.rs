@@ -25,6 +25,14 @@ pub enum Effect {
 pub struct PanelState {
     phase: Phase,
     slide: Slide,
+    drag: Option<Drag>,
+}
+
+/// 正从面板往外拖东西。
+#[derive(Clone, Copy, Default)]
+struct Drag {
+    /// 指针出过面板，或者面板失了焦，松手后就该收起。
+    close_after: bool,
 }
 
 impl PanelState {
@@ -32,6 +40,7 @@ impl PanelState {
         Self {
             phase: Phase::Closed,
             slide: Slide::at_rest(0.),
+            drag: None,
         }
     }
 
@@ -60,6 +69,41 @@ impl PanelState {
         self.phase = Phase::Closing;
         self.slide.aim(0., now);
         Effect::StartClosing
+    }
+
+    /// 面板失焦：平时直接收起，拖拽中先记着。
+    pub fn blur(&mut self, now: Instant) -> Effect {
+        match &mut self.drag {
+            Some(drag) => {
+                drag.close_after = true;
+                Effect::None
+            }
+            None => self.dismiss(now),
+        }
+    }
+
+    pub fn drag_started(&mut self) {
+        self.drag = Some(Drag::default());
+    }
+
+    pub fn drag_left_panel(&mut self) {
+        if let Some(drag) = &mut self.drag {
+            drag.close_after = true;
+        }
+    }
+
+    /// 拖出去又拖回来，在面板里松手，等于没拖。
+    pub fn drag_returned(&mut self) {
+        if let Some(drag) = &mut self.drag {
+            drag.close_after = false;
+        }
+    }
+
+    pub fn drag_ended(&mut self, now: Instant) -> Effect {
+        match self.drag.take() {
+            Some(Drag { close_after: true }) => self.dismiss(now),
+            _ => Effect::None,
+        }
     }
 
     pub fn window_shown(&mut self, now: Instant) {
@@ -191,5 +235,27 @@ mod tests {
         let mut panel = open_panel(now);
         assert_eq!(panel.dismiss(now), Effect::StartClosing);
         assert_eq!(panel.dismiss(now), Effect::None);
+    }
+
+    #[test]
+    fn dragging_out_keeps_the_panel_until_release() {
+        let now = Instant::now();
+        let mut panel = open_panel(now);
+        panel.drag_started();
+        panel.drag_left_panel();
+        assert_eq!(panel.blur(now), Effect::None);
+        assert_eq!(panel.drag_ended(now), Effect::StartClosing);
+    }
+
+    #[test]
+    fn dragging_within_the_panel_does_not_close_it() {
+        let now = Instant::now();
+        let mut panel = open_panel(now);
+        panel.drag_started();
+        panel.drag_left_panel();
+        panel.drag_returned();
+        assert_eq!(panel.drag_ended(now), Effect::None);
+        // 拖完以后，失焦照常收起。
+        assert_eq!(panel.blur(now), Effect::StartClosing);
     }
 }

@@ -4,6 +4,7 @@
 
 mod blobs;
 mod saver;
+mod shelf;
 
 use std::{
     fs, io,
@@ -20,6 +21,7 @@ pub use blobs::Blobs;
 #[cfg(test)]
 pub use blobs::tests::png;
 use saver::Saver;
+pub use shelf::{Shelf, ShelfFile};
 
 use crate::app::{ClipEntry, PaneKind};
 
@@ -28,6 +30,7 @@ pub struct Store {
     notes: Saver,
     session: Saver,
     blobs: Blobs,
+    shelf: Shelf,
 }
 
 /// 重启后要恢复的界面状态。
@@ -51,11 +54,16 @@ impl Store {
             notes: saver("notes.md"),
             session: saver("session.json"),
             blobs: Blobs::new(dir.join("clipboard/blobs")),
+            shelf: Shelf::open(dir.join("files"))?,
         })
     }
 
     pub fn blobs(&self) -> &Blobs {
         &self.blobs
+    }
+
+    pub fn shelf(&self) -> &Shelf {
+        &self.shelf
     }
 
     pub fn load_history(&self) -> Vec<ClipEntry> {

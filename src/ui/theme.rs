@@ -11,6 +11,8 @@ pub struct Theme {
     pub selection_text: Rgba,
     /// 没有焦点的栏里，选中项的底色。
     pub inactive_selection: Rgba,
+    /// 出错或正在进行的提示。
+    pub notice: Rgba,
 }
 
 impl Theme {
@@ -24,6 +26,7 @@ impl Theme {
                 selection: rgb(0x0a5bd0),
                 selection_text: rgb(0xffffff),
                 inactive_selection: rgb(0x3d3d3d),
+                notice: rgb(0xe0a030),
             },
             WindowAppearance::Light | WindowAppearance::VibrantLight => Self {
                 background: rgb(0xf0f0f0),
@@ -33,6 +36,7 @@ impl Theme {
                 selection: rgb(0x0a64d8),
                 selection_text: rgb(0xffffff),
                 inactive_selection: rgb(0xdadada),
+                notice: rgb(0x9a5b00),
             },
         }
     }

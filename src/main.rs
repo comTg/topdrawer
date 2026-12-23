@@ -3,12 +3,14 @@ mod platform;
 mod store;
 mod ui;
 
+use std::sync::Arc;
+
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, QuitMode, WindowingRequest};
 
 use app::AppState;
 use platform::{
-    MacClipboardWatcher, MacStatusItem, MacTrigger, PlatformEvent, StatusItem, Trigger,
+    MacClipboardWatcher, MacFileOps, MacStatusItem, MacTrigger, PlatformEvent, StatusItem, Trigger,
 };
 use store::Store;
 
@@ -33,7 +35,7 @@ fn start(cx: &mut App) {
             return cx.quit();
         }
     };
-    let state = cx.new(|cx| AppState::new(store, cx));
+    let state = cx.new(|cx| AppState::new(store, Arc::new(MacFileOps), cx));
     ui::init(&state, cx);
     app::watch_clipboard(&state, MacClipboardWatcher::general(), cx);
 
@@ -48,6 +50,9 @@ fn start(cx: &mut App) {
             cx.update(|cx| match event {
                 PlatformEvent::TogglePanel { at } => {
                     state.update(cx, |state, cx| state.toggle_panel(at, cx));
+                }
+                PlatformEvent::ClearClipboardHistory => {
+                    state.update(cx, AppState::clear_history);
                 }
                 PlatformEvent::Quit => cx.quit(),
             });

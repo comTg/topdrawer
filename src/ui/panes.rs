@@ -1,37 +1,49 @@
 //! 三栏的画法。
 
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, Hsla, MouseButton, Rgba, SharedString, Stateful,
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, relative,
+    AnyElement, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle, Hsla, MouseButton,
+    MouseDownEvent, Rgba, SharedString, Stateful, div, img, linear_color_stop, linear_gradient,
+    prelude::*, px, relative,
 };
 
 use gpui_component::input::{Textarea, TextareaState};
 
-use super::{panel::PanelView, theme::Theme};
-use crate::app::{AppState, ClipEntry, ListPane, PaneKind};
+use gpui_component::native_menu::NativeMenu;
+
+use super::{
+    drag::{DragPreview, DraggedFiles},
+    panel::{Activate, DROP_GROUP, Delete, PanelView, Reveal},
+    theme::Theme,
+};
+use crate::{
+    app::{AppState, ClipEntry, ListPane, PaneKind},
+    store::ShelfFile,
+};
 
 const ROW_HEIGHT: f32 = 28.;
 const FADE_WIDTH: f32 = 32.;
 const THUMB_HEIGHT: f32 = 48.;
+pub const ICON_SIZE: f32 = 18.;
 /// 一行最多看得到两三百字，长文本只排版开头这些。
 const PREVIEW_CHARS: usize = 400;
 
 pub fn render(
-    state: &AppState,
+    state: &Entity<AppState>,
     handles: &[FocusHandle; 3],
     notes: &Entity<TextareaState>,
     theme: Theme,
     cx: &Context<PanelView>,
 ) -> Vec<AnyElement> {
-    let panes = &state.panes;
+    let app = state.read(cx);
+    let panes = &app.panes;
     PaneKind::ALL
         .into_iter()
         .zip(handles)
         .map(|(kind, handle)| {
             let focused = panes.focused() == kind;
             let content = match kind {
-                PaneKind::Clipboard => clipboard(state, focused, theme, cx),
-                PaneKind::Files => files(&panes.files, focused, theme, cx),
+                PaneKind::Clipboard => clipboard(app, focused, theme, cx),
+                PaneKind::Files => files(state, focused, theme, cx),
                 PaneKind::Notes => notes_editor(notes, theme),
             };
             div()
@@ -50,6 +62,11 @@ pub fn render(
                 .when(kind != PaneKind::Clipboard, |column| column.border_l_1())
                 .border_color(theme.divider)
                 .when(focused, |column| column.bg(theme.focused_background))
+                .when(kind == PaneKind::Files, |column| {
+                    column.group_drag_over::<ExternalPaths>(DROP_GROUP, |style| {
+                        style.bg(theme.inactive_selection)
+                    })
+                })
                 .child(content)
                 .into_any_element()
         })
@@ -59,7 +76,7 @@ pub fn render(
 fn clipboard(state: &AppState, focused: bool, theme: Theme, cx: &Context<PanelView>) -> AnyElement {
     let list = &state.panes.clipboard;
     let rows = list.items().iter().enumerate().map(|(index, entry)| {
-        let colors = RowColors::new(list.selected() == Some(index), focused, theme);
+        let colors = RowColors::new(list.is_selected(index), focused, theme);
         let content = match entry {
             ClipEntry::Text { text } => {
                 single_line(preview(text), colors.background).into_any_element()
@@ -74,29 +91,133 @@ fn clipboard(state: &AppState, focused: bool, theme: Theme, cx: &Context<PanelVi
         };
         row(index, colors)
             .on_click(cx.listener(move |this, _, _, cx| this.copy_clip(index, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.update_panes(cx, |panes| {
+                        panes.focus(PaneKind::Clipboard);
+                        panes.clipboard.select(index);
+                    });
+                    NativeMenu::new()
+                        .menu("复制", Box::new(Activate))
+                        .menu("删除", Box::new(Delete))
+                        .show(event.position, window, cx);
+                }),
+            )
             .child(content)
     });
     column("clipboard", list).children(rows).into_any_element()
 }
 
 fn files(
-    list: &ListPane<SharedString>,
+    state: &Entity<AppState>,
     focused: bool,
     theme: Theme,
     cx: &Context<PanelView>,
 ) -> AnyElement {
-    let rows = list.items().iter().enumerate().map(|(index, name)| {
-        let colors = RowColors::new(list.selected() == Some(index), focused, theme);
+    let app = state.read(cx);
+    let list = &app.panes.files;
+    let selected = dragged(app, list.selected_items());
+    let rows = list.items().iter().enumerate().map(|(index, file)| {
+        let colors = RowColors::new(list.is_selected(index), focused, theme);
+        // 拖的是选中的一批里的某一个，就整批一起走。
+        let dragged = if list.is_selected(index) {
+            selected.clone()
+        } else {
+            dragged(app, std::iter::once(file))
+        };
+        let icon = div()
+            .flex_none()
+            .size(px(ICON_SIZE))
+            .children(app.files().icon(file).map(|icon| img(icon).size_full()));
+        let drag_state = state.clone();
+        let left_state = state.clone();
         row(index, colors)
+            .gap_2()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
-                    this.update_panes(cx, |panes| panes.files.select(index));
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    let modifiers = event.modifiers;
+                    this.update_panes(cx, |panes| {
+                        if modifiers.platform {
+                            panes.files.toggle(index);
+                        } else if modifiers.shift {
+                            panes.files.extend_to(index);
+                        } else if !panes.files.is_selected(index) {
+                            // 已经选中的先不动：可能是要拖走整批，松手时再收成一个。
+                            panes.files.select(index);
+                        }
+                    });
                 }),
             )
-            .child(single_line(name.clone(), colors.background))
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                let modifiers = event.modifiers();
+                if modifiers.platform || modifiers.shift {
+                    return;
+                }
+                this.update_panes(cx, |panes| panes.files.select(index));
+                if event.click_count() == 2 {
+                    this.activate_selection(cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.update_panes(cx, |panes| {
+                        panes.focus(PaneKind::Files);
+                        if !panes.files.is_selected(index) {
+                            panes.files.select(index);
+                        }
+                    });
+                    NativeMenu::new()
+                        .menu("打开", Box::new(Activate))
+                        .menu("在访达中显示", Box::new(Reveal))
+                        .separator()
+                        .menu("移到废纸篓", Box::new(Delete))
+                        .show(event.position, window, cx);
+                }),
+            )
+            .on_drag(dragged, move |files, offset, _, cx| {
+                DragPreview::start(files, offset, theme, &drag_state, cx)
+            })
+            .external_drag_payload(move |files: &DraggedFiles, _, cx| {
+                left_state.update(cx, |state, _| state.drag_left_panel());
+                Some(files.payload())
+            })
+            .child(icon)
+            .child(single_line(file.name.clone(), colors.background))
     });
-    column("files", list).children(rows).into_any_element()
+    let notice = app.files().notice().map(|notice| {
+        div()
+            .flex_none()
+            .px_4()
+            .py_2()
+            .text_color(theme.notice)
+            .child(notice)
+    });
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(column("files", list).min_h_0().children(rows))
+        .children(notice)
+        .into_any_element()
+}
+
+fn dragged<'a>(app: &AppState, files: impl Iterator<Item = &'a ShelfFile>) -> DraggedFiles {
+    let files: Vec<_> = files.collect();
+    let label = match files.as_slice() {
+        [file] => file.name.clone(),
+        files => format!("{} 个项目", files.len()).into(),
+    };
+    DraggedFiles {
+        icon: files.first().and_then(|file| app.files().icon(file)),
+        paths: files
+            .iter()
+            .map(|file| (file.path.clone(), file.is_dir))
+            .collect(),
+        label,
+    }
 }
 
 fn notes_editor(notes: &Entity<TextareaState>, theme: Theme) -> AnyElement {

@@ -6,7 +6,7 @@ use crate::platform::ClipboardWatcher;
 
 pub struct MacClipboardWatcher {
     pasteboard: Retained<NSPasteboard>,
-    seen: Option<isize>,
+    seen: isize,
 }
 
 impl MacClipboardWatcher {
@@ -15,17 +15,15 @@ impl MacClipboardWatcher {
     }
 
     fn new(pasteboard: Retained<NSPasteboard>) -> Self {
-        Self {
-            pasteboard,
-            seen: None,
-        }
+        let seen = pasteboard.changeCount();
+        Self { pasteboard, seen }
     }
 }
 
 impl ClipboardWatcher for MacClipboardWatcher {
     fn changed(&mut self) -> bool {
         let count = self.pasteboard.changeCount();
-        self.seen.replace(count) != Some(count)
+        std::mem::replace(&mut self.seen, count) != count
     }
 
     fn is_private(&self) -> bool {
@@ -69,8 +67,7 @@ mod tests {
     #[test]
     fn reports_each_change_once() {
         let mut watcher = watcher();
-        assert!(watcher.changed());
-        assert!(!watcher.changed());
+        assert!(!watcher.changed(), "启动前就有的内容不算");
         write(&watcher.pasteboard, None);
         assert!(watcher.changed());
         assert!(!watcher.changed());

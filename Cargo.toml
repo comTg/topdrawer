@@ -17,12 +17,12 @@ image = { version = "0.25", default-features = false, features = ["bmp", "gif", 
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tempfile = "3"
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
 gpui_platform = { version = "=0.3.0", features = ["test-support"] }
 gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
-tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 global-hotkey = "0.11"

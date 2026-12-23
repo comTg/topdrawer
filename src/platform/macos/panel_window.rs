@@ -1,7 +1,9 @@
 use anyhow::{Context as _, bail};
 use gpui::{DisplayId, Window};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSEvent, NSScreen, NSView, NSWindowAnimationBehavior, NSWindowStyleMask};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSScreen, NSView, NSWindowAnimationBehavior, NSWindowStyleMask,
+};
 use objc2_foundation::{NSNumber, NSPointInRect, ns_string};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -42,5 +44,24 @@ impl PanelWindow for MacPanelWindow {
         // 改 styleMask 会清掉第一响应者，不恢复就收不到按键。
         window.makeFirstResponder(Some(view));
         Ok(())
+    }
+    fn unhide() {
+        if let Some(main_thread) = MainThreadMarker::new() {
+            let app = NSApplication::sharedApplication(main_thread);
+            if app.isHidden() {
+                app.unhideWithoutActivation();
+            }
+        }
+    }
+
+    fn return_focus() {
+        let Some(main_thread) = MainThreadMarker::new() else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(main_thread);
+        if app.isActive() {
+            // 隐藏自己，系统就会激活上一个应用。
+            app.hide(None);
+        }
     }
 }

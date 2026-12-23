@@ -1,16 +1,18 @@
 //! 视图测试，全部在 GPUI 的测试窗口里跑，不会在桌面上弹窗口。
 
+mod files;
+
 use std::{
     cell::Cell,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use gpui::{
-    AppContext, BackgroundExecutor, ClipboardItem, Entity, HeadlessAppContext, ScrollDelta,
+    AppContext, BackgroundExecutor, ClipboardItem, Entity, HeadlessAppContext, Image, ScrollDelta,
     ScrollEvent, TestAppContext, VisualTestContext, WindowAppearance, point, px, size,
 };
 use tempfile::TempDir;
@@ -18,7 +20,7 @@ use tempfile::TempDir;
 use super::panel::{PANEL_HEIGHT, PanelView};
 use crate::{
     app::{AppState, ClipEntry, PaneKind, SLIDE, watch_clipboard},
-    platform::ClipboardWatcher,
+    platform::{ClipboardWatcher, FileOps, MacFileOps},
     store::Store,
 };
 
@@ -26,13 +28,38 @@ const COLUMNS: [&str; 3] = ["Clipboard", "Files", "Notes"];
 /// 比轮询间隔和写盘延迟都长。
 const A_WHILE: Duration = Duration::from_secs(1);
 
+/// 复制是真的；「废纸篓」是数据目录里的一个文件夹，不碰用户的废纸篓。
+struct TestFileOps {
+    trash: PathBuf,
+}
+
+impl FileOps for TestFileOps {
+    fn copy(&self, from: &Path, to: &Path) -> anyhow::Result<()> {
+        MacFileOps.copy(from, to)
+    }
+
+    fn trash(&self, path: &Path) -> anyhow::Result<()> {
+        anyhow::ensure!(!path.ends_with("删不掉"), "没有权限");
+        Ok(fs::rename(
+            path,
+            self.trash.join(path.file_name().unwrap()),
+        )?)
+    }
+
+    fn icon(&self, path: &Path) -> Option<Image> {
+        MacFileOps.icon(path)
+    }
+}
+
 fn load_state(
     dir: &Path,
     executor: &BackgroundExecutor,
     cx: &mut impl AppContext,
 ) -> Entity<AppState> {
     let store = Store::open(dir, executor).unwrap();
-    cx.new(|cx| AppState::new(store, cx))
+    let trash = dir.join("trash");
+    fs::create_dir_all(&trash).unwrap();
+    cx.new(|cx| AppState::new(store, Arc::new(TestFileOps { trash }), cx))
 }
 
 /// 面板已经完全展开。
@@ -45,7 +72,7 @@ fn show_panel(state: &Entity<AppState>, cx: &mut impl AppContext) {
     std::thread::sleep(SLIDE);
 }
 
-/// 历史里有 20 条，面板已经展开。数据目录随返回值一起删掉。
+/// 历史里有 20 条，暂存区有 3 个文件，面板已经展开。数据目录随返回值一起删掉。
 fn open_state(cx: &mut TestAppContext) -> (TempDir, Entity<AppState>) {
     let dir = tempfile::tempdir().unwrap();
     let executor = cx.executor();
@@ -55,6 +82,10 @@ fn open_state(cx: &mut TestAppContext) -> (TempDir, Entity<AppState>) {
     let store = Store::open(dir.path(), &executor).unwrap();
     store.save_history(&entries);
     store.flush();
+    // 后写的排在前面，列表里是 a、b、c。
+    for name in ["c.txt", "b.txt", "a.txt"] {
+        fs::write(dir.path().join("files").join(name), name).unwrap();
+    }
     let state = load_state(dir.path(), &executor, cx);
     show_panel(&state, cx);
     (dir, state)
@@ -116,8 +147,8 @@ fn tab_moves_focus_and_arrows_move_selection(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("down");
     state.read_with(&cx, |state, _| {
         assert_eq!(state.panes.focused(), PaneKind::Files);
-        assert_eq!(state.panes.clipboard.selected(), Some(1));
-        assert_eq!(state.panes.files.selected(), Some(0));
+        assert_eq!(state.panes.clipboard.cursor(), Some(1));
+        assert_eq!(state.panes.files.cursor(), Some(0));
     });
     cx.simulate_keystrokes("shift-tab shift-tab");
     state.read_with(&cx, |state, _| {
@@ -134,7 +165,7 @@ fn clicking_a_row_selects_it_and_focuses_its_column(cx: &mut TestAppContext) {
     cx.simulate_click(files.origin + point(px(40.), px(50.)), Default::default());
     state.read_with(&cx, |state, _| {
         assert_eq!(state.panes.focused(), PaneKind::Files);
-        assert_eq!(state.panes.files.selected(), Some(1));
+        assert_eq!(state.panes.files.cursor(), Some(1));
     });
 }
 
@@ -158,7 +189,7 @@ fn reopening_keeps_selection_scroll_and_focus(cx: &mut TestAppContext) {
     let mut cx = open_view(&state, cx);
     state.read_with(&cx, |state, _| {
         assert_eq!(state.panes.clipboard.scroll().offset(), offset);
-        assert_eq!(state.panes.clipboard.selected(), Some(14));
+        assert_eq!(state.panes.clipboard.cursor(), Some(14));
         assert_eq!(state.panes.focused(), PaneKind::Notes);
     });
     // 焦点也要真的落在新窗口里，按键才有反应。
@@ -310,6 +341,33 @@ fn clicking_a_history_row_copies_it(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui::test]
+fn backspace_deletes_history_for_good(cx: &mut TestAppContext) {
+    let (dir, state) = open_state(cx);
+    let mut window = open_view(&state, cx);
+    window.simulate_keystrokes("down down backspace backspace");
+    assert_eq!(texts(&state, cx)[..2], ["第 0 条", "第 3 条"]);
+    wait(cx);
+    let history = fs::read_to_string(dir.path().join("clipboard/history.json")).unwrap();
+    assert!(!history.contains("第 1 条") && !history.contains("第 2 条"));
+}
+
+#[gpui::test]
+fn clearing_history_removes_pictures_too(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, watcher) = watched_state(&dir, cx);
+    watcher.copy(ClipboardItem::new_image(&crate::store::png(8, 8)), cx);
+    watcher.copy_text("文字", cx);
+    let picture = texts(&state, cx)[1].clone();
+
+    state.update(cx, AppState::clear_history);
+    wait(cx);
+    assert!(texts(&state, cx).is_empty());
+    state.read_with(cx, |state, _| assert!(!state.blobs().contains(&picture)));
+    let (state, _) = watched_state(&dir, cx);
+    assert!(texts(&state, cx).is_empty());
+}
+
 /// 打开面板，焦点已经在笔记里。
 fn open_notes(state: &Entity<AppState>, cx: &mut TestAppContext) -> VisualTestContext {
     state.update(cx, |state, cx| {
@@ -438,10 +496,21 @@ fn screenshot() {
     ]);
     store.save_notes("买牛奶\n\n周四前：\n- 回复合同邮件\n- 把测试数据整理成表格\n- 给显示器换一根线，要能支持 144Hz 的，上次买的那根不行，长度至少两米，不然绕不到桌子后面");
     store.flush();
+    let files = dir.path().join("files");
+    fs::create_dir(files.join("素材")).unwrap();
+    for name in [
+        "notes.txt",
+        "Screenshot 2026-12-22.png",
+        "合同.pdf",
+        "报价单.xlsx",
+    ] {
+        fs::write(files.join(name), "").unwrap();
+    }
 
     for (name, appearance, focused) in [
         ("dark", WindowAppearance::Dark, PaneKind::Clipboard),
         ("light", WindowAppearance::Light, PaneKind::Clipboard),
+        ("dark-files", WindowAppearance::Dark, PaneKind::Files),
         ("dark-notes", WindowAppearance::Dark, PaneKind::Notes),
         ("light-notes", WindowAppearance::Light, PaneKind::Notes),
     ] {
@@ -450,7 +519,8 @@ fn screenshot() {
         cx.update_entity(&state, |state, _| {
             state.panes.focus(focused);
             state.panes.clipboard.select(1);
-            state.panes.files.select(2);
+            state.panes.files.select(1);
+            state.panes.files.toggle(4);
             state.panes.notes.selection = 0..9;
         });
         cx.update(|cx| super::init(&state, cx));

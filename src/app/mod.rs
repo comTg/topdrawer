@@ -1,19 +1,24 @@
 //! 应用状态、面板开合。平台无关。
 
 mod clipboard;
+mod files;
 mod panel;
 mod panes;
 
-use std::time::Instant;
+use std::{sync::Arc, time::Instant};
 
 use gpui::{ClipboardItem, Context, EventEmitter, SharedString, Task};
 
 pub use clipboard::{ClipEntry, watch as watch_clipboard};
+pub use files::Files;
 pub use panel::SLIDE;
 use panel::{Effect, PanelState};
 pub use panes::{ListPane, PaneKind, Panes};
 
-use crate::store::{Blobs, Store};
+use crate::{
+    platform::FileOps,
+    store::{Blobs, Store},
+};
 
 /// 请求打开面板窗口。
 pub struct OpenPanel {
@@ -26,13 +31,14 @@ pub struct AppState {
     pub panes: Panes,
     panel: PanelState,
     closing: Option<Task<()>>,
+    files: Files,
     store: Store,
 }
 
 impl EventEmitter<OpenPanel> for AppState {}
 
 impl AppState {
-    pub fn new(store: Store, cx: &mut Context<Self>) -> Self {
+    pub fn new(store: Store, ops: Arc<dyn FileOps>, cx: &mut Context<Self>) -> Self {
         cx.on_app_quit(|this, _| {
             this.store.flush();
             async {}
@@ -46,8 +52,13 @@ impl AppState {
             ),
             panel: PanelState::new(),
             closing: None,
+            files: Files::new(ops),
             store,
         }
+    }
+
+    pub fn files(&self) -> &Files {
+        &self.files
     }
 
     pub fn blobs(&self) -> &Blobs {
@@ -74,11 +85,34 @@ impl AppState {
             return;
         }
         let removed = self.panes.clipboard.promote(entry, clipboard::LIMIT);
+        self.forget_clips(&removed, cx);
+    }
+
+    /// 条目已经从列表里去掉了，把盘上的也清掉。
+    fn forget_clips(&mut self, removed: &[ClipEntry], cx: &mut Context<Self>) {
         self.store.save_history(self.panes.clipboard.items());
         for file in removed.iter().filter_map(ClipEntry::image_file) {
             self.store.blobs().remove(file);
         }
         cx.notify();
+    }
+
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        let removed = self.panes.clipboard.items().to_vec();
+        self.panes.clipboard.set_items(Vec::new());
+        self.forget_clips(&removed, cx);
+    }
+
+    /// `⌫`：剪贴板历史直接删掉，文件移到废纸篓。
+    pub fn delete_selection(&mut self, cx: &mut Context<Self>) {
+        match self.panes.focused() {
+            PaneKind::Clipboard => {
+                let removed = self.panes.clipboard.remove_selected();
+                self.forget_clips(&removed, cx);
+            }
+            PaneKind::Files => self.trash_selected_files(cx),
+            PaneKind::Notes => {}
+        }
     }
 
     /// 把历史里的一条写回剪贴板，移到最前，并收起面板，回到原来的应用就能粘贴。
@@ -105,10 +139,14 @@ impl AppState {
 
     /// 回车：对当前栏里选中的条目执行默认操作。
     pub fn activate_selection(&mut self, cx: &mut Context<Self>) {
-        if self.panes.focused() == PaneKind::Clipboard
-            && let Some(index) = self.panes.clipboard.selected()
-        {
-            self.copy_clip(index, cx);
+        match self.panes.focused() {
+            PaneKind::Clipboard => {
+                if let Some(index) = self.panes.clipboard.cursor() {
+                    self.copy_clip(index, cx);
+                }
+            }
+            PaneKind::Files => self.open_selected_files(cx),
+            PaneKind::Notes => {}
         }
     }
 
@@ -120,7 +158,10 @@ impl AppState {
         let effect = self.panel.toggle(Instant::now());
         log::debug!("切换面板 {effect:?}");
         match effect {
-            Effect::OpenWindow => cx.emit(OpenPanel { requested_at }),
+            Effect::OpenWindow => {
+                self.refresh_files(cx);
+                cx.emit(OpenPanel { requested_at });
+            }
             effect => self.apply(effect, cx),
         }
     }
@@ -128,6 +169,29 @@ impl AppState {
     pub fn dismiss_panel(&mut self, cx: &mut Context<Self>) {
         let effect = self.panel.dismiss(Instant::now());
         log::debug!("收起面板 {effect:?}");
+        self.apply(effect, cx);
+    }
+
+    pub fn panel_blurred(&mut self, cx: &mut Context<Self>) {
+        let effect = self.panel.blur(Instant::now());
+        self.apply(effect, cx);
+    }
+
+    /// 从面板往外拖。开始后一定要跟着一次 [`Self::drag_ended`]。
+    pub fn drag_started(&mut self) {
+        self.panel.drag_started();
+    }
+
+    pub fn drag_left_panel(&mut self) {
+        self.panel.drag_left_panel();
+    }
+
+    pub fn drag_returned(&mut self) {
+        self.panel.drag_returned();
+    }
+
+    pub fn drag_ended(&mut self, cx: &mut Context<Self>) {
+        let effect = self.panel.drag_ended(Instant::now());
         self.apply(effect, cx);
     }
 
