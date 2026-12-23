@@ -26,6 +26,8 @@ tempfile = "3"
 gpui = { version = "=0.3.0", features = ["test-support"] }
 gpui_platform = { version = "=0.3.0", features = ["test-support"] }
 gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }
+# 写 README 的动图，`image` 不会写会动的 PNG。版本跟着它走。
+png = "0.18"
 # 只在测试里造滚动事件，不发给系统。
 objc2-core-foundation = "0.3.2"
 objc2-core-graphics = "0.3.2"

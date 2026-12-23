@@ -1,5 +1,5 @@
 #!/usr/bin/env swift
-// 画应用图标和菜单栏图标，存到 assets/。改了图案就重跑一次：swift scripts/draw-icons.swift
+// 画应用图标和菜单栏图标，存到 assets/；README 用的那张存到 docs/images/。改了图案就重跑一次：swift scripts/draw-icons.swift
 //
 // 图案就是这个应用：底板是屏幕，顶上一条是菜单栏，下面垂着三栏面板。
 // 菜单栏图标是同一个图形的简化：屏幕框里垂下一块面板。
@@ -164,6 +164,9 @@ func fullIcon(_ context: CGContext, _ side: CGFloat) {
     block(2, y: 662, height: 36, part: 0.8, gray)
     block(2, y: 592, height: 36, part: 0.5, gray)
 }
+
+try bitmap(256, appIcon).write(
+    to: assets.deletingLastPathComponent().appendingPathComponent("docs/images/icon.png"))
 
 let iconset = FileManager.default.temporaryDirectory
     .appendingPathComponent("topdrawer-\(ProcessInfo.processInfo.processIdentifier).iconset")

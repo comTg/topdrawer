@@ -2,6 +2,7 @@
 
 mod files;
 mod notes;
+mod readme;
 mod settings;
 
 use std::{
