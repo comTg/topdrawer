@@ -126,7 +126,6 @@ impl PanelView {
             if state.read(cx).panel().is_closed() {
                 this.keep_notes_position(cx);
                 window.remove_window();
-                MacPanelWindow::return_focus();
             } else {
                 this.sync_focus(window, cx);
                 cx.notify();
@@ -161,22 +160,19 @@ impl PanelView {
             PaneKind::Clipboard | PaneKind::Files => cx.focus_handle(),
             PaneKind::Notes => notes.focus_handle(cx),
         });
-        let mut this = Self {
+        let this = Self {
             state,
-            theme: Theme::for_appearance(window.appearance()),
+            theme: Theme::apply(window.appearance(), cx),
             pane_focus,
             notes,
             was_active: false,
         };
-        this.set_appearance(window.appearance(), cx);
         this.sync_focus(window, cx);
         this
     }
 
     pub(super) fn set_appearance(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
-        self.theme = Theme::for_appearance(appearance);
-        // 笔记输入框的光标和选区颜色取自组件库的主题。
-        gpui_component::Theme::change(appearance, None, cx);
+        self.theme = Theme::apply(appearance, cx);
         cx.notify();
     }
 

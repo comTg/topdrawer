@@ -4,6 +4,7 @@ mod clipboard;
 mod files;
 mod panel;
 mod panes;
+mod settings;
 
 use std::{sync::Arc, time::Instant};
 
@@ -14,9 +15,10 @@ pub use files::Files;
 pub use panel::SLIDE;
 use panel::{Effect, PanelState};
 pub use panes::{ListPane, PaneKind, Panes};
+pub use settings::{HISTORY_LIMITS, Preferences, Settings, ShortcutChanged};
 
 use crate::{
-    platform::FileOps,
+    platform::{FileOps, LoginItem, Trigger},
     store::{Blobs, Store},
 };
 
@@ -32,13 +34,20 @@ pub struct AppState {
     panel: PanelState,
     closing: Option<Task<()>>,
     files: Files,
+    preferences: Preferences,
     store: Store,
 }
 
 impl EventEmitter<OpenPanel> for AppState {}
 
 impl AppState {
-    pub fn new(store: Store, ops: Arc<dyn FileOps>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Store,
+        ops: Arc<dyn FileOps>,
+        trigger: Box<dyn Trigger>,
+        login_item: Box<dyn LoginItem>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.on_app_quit(|this, _| {
             this.store.flush();
             async {}
@@ -53,6 +62,7 @@ impl AppState {
             panel: PanelState::new(),
             closing: None,
             files: Files::new(ops),
+            preferences: Preferences::new(store.load_settings(), trigger, login_item),
             store,
         }
     }
@@ -84,7 +94,8 @@ impl AppState {
         if self.panes.clipboard.items().first() == Some(&entry) {
             return;
         }
-        let removed = self.panes.clipboard.promote(entry, clipboard::LIMIT);
+        let limit = self.preferences.settings().history_limit;
+        let removed = self.panes.clipboard.promote(entry, limit);
         self.forget_clips(&removed, cx);
     }
 
@@ -169,6 +180,7 @@ impl AppState {
     fn show(&mut self, effect: Effect, requested_at: Instant, cx: &mut Context<Self>) {
         if effect == Effect::OpenWindow {
             self.refresh_files(cx);
+            self.trim_history(cx);
             cx.emit(OpenPanel { requested_at });
         }
         self.apply(effect, cx);

@@ -5,7 +5,7 @@ mod macos;
 use std::{path::Path, time::Instant};
 
 use futures::channel::mpsc::UnboundedSender;
-use gpui::{DisplayId, Image, Window};
+use gpui::{DisplayId, Image, Keystroke, Window};
 
 /// 平台层发给应用的事件。
 #[derive(Clone, Copy, Debug)]
@@ -19,19 +19,30 @@ pub enum PlatformEvent {
     },
     ClosePanel,
     ClearClipboardHistory,
+    OpenSettings,
     Quit,
 }
 
 pub type EventSender = UnboundedSender<PlatformEvent>;
 
 /// 全局快捷键、顶端滚动、拖着文件到顶端。存活期间有效。
-pub trait Trigger: Sized {
-    fn start(events: EventSender) -> anyhow::Result<Self>;
+pub trait Trigger {
+    /// 换成这个快捷键，`None` 是停用。换不成时旧的也停了，要接着用就再设一次。
+    fn set_shortcut(&mut self, shortcut: Option<&Keystroke>) -> anyhow::Result<()>;
+}
+
+/// 开机启动。状态归系统管，用户在系统设置里也能改，所以每次都现查。
+pub trait LoginItem {
+    /// 没打包成 `.app` 时不支持，返回 `None`。
+    fn is_enabled(&self) -> Option<bool>;
+    fn set_enabled(&self, enabled: bool) -> anyhow::Result<()>;
 }
 
 /// 菜单栏图标和菜单。存活期间有效。
 pub trait StatusItem: Sized {
-    fn install(events: EventSender) -> anyhow::Result<Self>;
+    fn install(events: EventSender, shortcut: &Keystroke) -> anyhow::Result<Self>;
+    /// 菜单里显示的快捷键。
+    fn show_shortcut(&self, shortcut: &Keystroke);
 }
 
 /// 剪贴板没有变更通知，只能隔一会儿问一次。读写内容用 GPUI 的接口。
@@ -60,10 +71,12 @@ pub trait PanelWindow {
     fn strip_chrome(window: &Window) -> anyhow::Result<()>;
     /// 打开面板窗口之前调用，撤销上次 [`PanelWindow::return_focus`] 的隐藏。
     fn unhide();
-    /// 面板关掉以后，把焦点还给原来的应用。
+    /// 窗口都关掉以后，把焦点还给原来的应用。
     ///
     /// 面板平时不激活本应用，用不着还；但拖文件进来时 GPUI 会强行激活。
     fn return_focus();
 }
 
-pub use macos::{MacClipboardWatcher, MacFileOps, MacPanelWindow, MacStatusItem, MacTrigger};
+pub use macos::{
+    MacClipboardWatcher, MacFileOps, MacLoginItem, MacPanelWindow, MacStatusItem, MacTrigger,
+};

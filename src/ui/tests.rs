@@ -1,9 +1,10 @@
 //! 视图测试，全部在 GPUI 的测试窗口里跑，不会在桌面上弹窗口。
 
 mod files;
+mod settings;
 
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     fs,
     path::{Path, PathBuf},
     rc::Rc,
@@ -17,7 +18,11 @@ use gpui::{
 };
 use tempfile::TempDir;
 
-use super::panel::{PANEL_HEIGHT, PanelView};
+use self::settings::FakeSystem;
+use super::{
+    panel::{PANEL_HEIGHT, PanelView},
+    settings::{HEIGHT, SettingsView, WIDTH},
+};
 use crate::{
     app::{AppState, ClipEntry, PaneKind, SLIDE, watch_clipboard},
     platform::{ClipboardWatcher, FileOps, MacFileOps},
@@ -57,10 +62,20 @@ fn load_state(
     executor: &BackgroundExecutor,
     cx: &mut impl AppContext,
 ) -> Entity<AppState> {
+    load_state_with(dir, executor, FakeSystem::default(), cx)
+}
+
+fn load_state_with(
+    dir: &Path,
+    executor: &BackgroundExecutor,
+    system: FakeSystem,
+    cx: &mut impl AppContext,
+) -> Entity<AppState> {
     let store = Store::open(dir, executor).unwrap();
     let trash = dir.join("trash");
     fs::create_dir_all(&trash).unwrap();
-    cx.new(|cx| AppState::new(store, Arc::new(TestFileOps { trash }), cx))
+    let ops = Arc::new(TestFileOps { trash });
+    cx.new(|cx| AppState::new(store, ops, Box::new(system.clone()), Box::new(system), cx))
 }
 
 /// 放掉应用状态，相当于进程退出。
@@ -558,6 +573,73 @@ fn screenshot() {
         cx.update_window(window.into(), |_, window, _| window.remove_window())
             .unwrap();
         cx.run_until_parked();
+    }
+}
+
+/// 设置窗口的截图，和 `screenshot` 一起跑。
+#[test]
+#[ignore = "只用来看效果"]
+fn settings_screenshot() {
+    let mut cx = headless();
+    let output = concat!(env!("CARGO_MANIFEST_DIR"), "/target/screenshots");
+    fs::create_dir_all(output).unwrap();
+    let executor = cx.background_executor().clone();
+    for (name, appearance, error) in [
+        ("settings-dark", WindowAppearance::Dark, false),
+        ("settings-light", WindowAppearance::Light, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = load_state_with(dir.path(), &executor, FakeSystem::bundled(), &mut cx);
+        cx.update(|cx| super::init(&state, cx));
+        cx.update_entity(&state, |state, cx| {
+            state.set_launch_at_login(error, cx);
+            if error {
+                let taken = gpui::Keystroke::parse("ctrl-alt-t").unwrap();
+                state.set_shortcut(&taken, cx);
+            }
+        });
+        let window = cx
+            .open_window(size(px(WIDTH), px(HEIGHT)), |window, cx| {
+                cx.new(|cx| SettingsView::new(state, window, cx))
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| window.update(cx, |view, _, cx| view.set_appearance(appearance, cx)))
+            .unwrap();
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(window.into()).unwrap();
+        image.save(format!("{output}/{name}.png")).unwrap();
+        cx.update_window(window.into(), |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+/// 历史有 200 条时重画一帧要多久，默认不跑：
+/// `cargo test long_history -- --ignored --nocapture`
+#[gpui::test]
+#[ignore = "只用来测速度"]
+fn long_history(cx: &mut TestAppContext) {
+    for count in [50, 200] {
+        let dir = tempfile::tempdir().unwrap();
+        let executor = cx.executor();
+        let store = Store::open(dir.path(), &executor).unwrap();
+        let line = "这一条有中文 and some English，长度和平时复制的差不多。".repeat(8);
+        let entries: Vec<_> = (0..count)
+            .map(|n| ClipEntry::text(format!("{n} {line}")))
+            .collect();
+        store.save_history(&entries);
+        store.flush();
+        drop(store);
+        let state = load_state(dir.path(), &executor, cx);
+        state.update(cx, |state, cx| state.set_history_limit(count, cx));
+        show_panel(&state, cx);
+        let mut window = open_view(&state, cx);
+        let started = Instant::now();
+        for _ in 0..100 {
+            window.simulate_keystrokes("down");
+        }
+        println!("{count} 条：每帧 {:?}", started.elapsed() / 100);
     }
 }
 

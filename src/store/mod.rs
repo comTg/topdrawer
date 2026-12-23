@@ -24,12 +24,13 @@ pub use blobs::tests::png;
 use saver::Saver;
 pub use shelf::{Shelf, ShelfFile};
 
-use crate::app::{ClipEntry, PaneKind};
+use crate::app::{ClipEntry, PaneKind, Settings};
 
 pub struct Store {
     history: Saver,
     notes: Saver,
     session: Saver,
+    settings: Saver,
     blobs: Blobs,
     shelf: Shelf,
     /// 占着数据目录，进程结束时由系统释放，崩溃也一样。
@@ -60,6 +61,7 @@ impl Store {
             history: saver("clipboard/history.json"),
             notes: saver("notes.md"),
             session: saver("session.json"),
+            settings: saver("settings.json"),
             blobs: Blobs::new(dir.join("clipboard/blobs")),
             shelf: Shelf::open(dir.join("files"))?,
             _lock: lock,
@@ -104,9 +106,17 @@ impl Store {
         self.session.save_json(&Session { focused });
     }
 
+    pub fn load_settings(&self) -> Settings {
+        load_json(self.settings.path()).unwrap_or_default()
+    }
+
+    pub fn save_settings(&self, settings: &Settings) {
+        self.settings.save_json(settings);
+    }
+
     /// 把还没写的都写掉，退出前调用。
     pub fn flush(&self) {
-        for saver in [&self.history, &self.notes, &self.session] {
+        for saver in [&self.history, &self.notes, &self.session, &self.settings] {
             saver.flush();
         }
     }

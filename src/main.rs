@@ -8,9 +8,10 @@ use std::sync::Arc;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, QuitMode, WindowingRequest};
 
-use app::AppState;
+use app::{AppState, ShortcutChanged};
 use platform::{
-    MacClipboardWatcher, MacFileOps, MacStatusItem, MacTrigger, PlatformEvent, StatusItem, Trigger,
+    MacClipboardWatcher, MacFileOps, MacLoginItem, MacStatusItem, MacTrigger, PlatformEvent,
+    StatusItem,
 };
 use store::Store;
 
@@ -35,17 +36,34 @@ fn start(cx: &mut App) {
             return cx.quit();
         }
     };
-    let state = cx.new(|cx| AppState::new(store, Arc::new(MacFileOps), cx));
+    let (sender, mut events) = mpsc::unbounded();
+    let trigger = MacTrigger::start(sender.clone());
+    let state = cx.new(|cx| {
+        AppState::new(
+            store,
+            Arc::new(MacFileOps),
+            Box::new(trigger),
+            Box::new(MacLoginItem),
+            cx,
+        )
+    });
     ui::init(&state, cx);
     app::watch_clipboard(&state, MacClipboardWatcher::general(), cx);
 
-    let (sender, mut events) = mpsc::unbounded();
-    let trigger = keep_or_log(MacTrigger::start(sender.clone()));
-    let status_item = keep_or_log(MacStatusItem::install(sender));
+    let shortcut = state.read(cx).preferences().settings().shortcut.clone();
+    match MacStatusItem::install(sender, &shortcut) {
+        // 图标跟着订阅一起活着，释放就会消失。
+        Ok(status_item) => cx
+            .subscribe(&state, move |state, _: &ShortcutChanged, cx| {
+                let shortcut = &state.read(cx).preferences().settings().shortcut;
+                status_item.show_shortcut(shortcut);
+            })
+            .detach(),
+        // 没有图标，快捷键和顶端滚动还能用，不退出。
+        Err(error) => log::error!("{error:#}"),
+    }
 
     cx.spawn(async move |cx| {
-        // 这两个对象释放后快捷键和图标就失效，跟着事件循环一起活着。
-        let _alive = (trigger, status_item);
         while let Some(event) = events.next().await {
             cx.update(|cx| match event {
                 PlatformEvent::TogglePanel { at } => {
@@ -58,14 +76,10 @@ fn start(cx: &mut App) {
                 PlatformEvent::ClearClipboardHistory => {
                     state.update(cx, AppState::clear_history);
                 }
+                PlatformEvent::OpenSettings => ui::open_settings(&state, cx),
                 PlatformEvent::Quit => cx.quit(),
             });
         }
     })
     .detach();
-}
-
-/// 快捷键和菜单栏图标坏了一个，另一个还能用，所以只记日志，不退出。
-fn keep_or_log<T>(result: anyhow::Result<T>) -> Option<T> {
-    result.inspect_err(|error| log::error!("{error:#}")).ok()
 }

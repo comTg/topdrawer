@@ -8,8 +8,6 @@ use serde::{Deserialize, Serialize};
 use super::AppState;
 use crate::platform::ClipboardWatcher;
 
-/// 历史最多留几条。
-pub const LIMIT: usize = 50;
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// 再大的文字和图片不记：历史每次变动都整份重写，单条太大会拖慢。
 const MAX_TEXT_BYTES: usize = 1 << 20;

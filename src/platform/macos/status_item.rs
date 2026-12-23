@@ -1,32 +1,34 @@
 use std::{sync::Arc, time::Instant};
 
 use anyhow::Context as _;
+use gpui::Keystroke;
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
-    menu::{
-        Menu, MenuEvent, MenuItem, PredefinedMenuItem,
-        accelerator::{Accelerator, Code, Modifiers},
-    },
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, accelerator::Accelerator},
 };
 
+use super::hotkey;
 use crate::platform::{EventSender, PlatformEvent, StatusItem};
 
 const TOGGLE: &str = "toggle";
 const CLEAR: &str = "clear";
+const SETTINGS: &str = "settings";
 const QUIT: &str = "quit";
 
 pub struct MacStatusItem {
     /// 释放它图标就会消失。
     _tray: TrayIcon,
+    toggle: MenuItem,
 }
 
 impl StatusItem for MacStatusItem {
-    fn install(events: EventSender) -> anyhow::Result<Self> {
-        let shortcut = Accelerator::new(Modifiers::CONTROL | Modifiers::ALT, Code::KeyD);
+    fn install(events: EventSender, shortcut: &Keystroke) -> anyhow::Result<Self> {
+        let toggle = MenuItem::with_id(TOGGLE, "显示/隐藏", true, accelerator(shortcut));
         let menu = Menu::with_items(&[
-            &MenuItem::with_id(TOGGLE, "显示/隐藏", true, Some(shortcut)),
+            &toggle,
             &MenuItem::with_id(CLEAR, "清空剪贴板历史", true, None),
             &PredefinedMenuItem::separator(),
+            &MenuItem::with_id(SETTINGS, "设置…", true, None),
             &MenuItem::with_id(QUIT, "退出", true, None),
         ])
         .context("创建菜单失败")?;
@@ -40,26 +42,36 @@ impl StatusItem for MacStatusItem {
             let event = match event.id().as_ref() {
                 TOGGLE => PlatformEvent::TogglePanel { at: Instant::now() },
                 CLEAR => PlatformEvent::ClearClipboardHistory,
+                SETTINGS => PlatformEvent::OpenSettings,
                 QUIT => PlatformEvent::Quit,
                 _ => return,
             };
             events.unbounded_send(event).ok();
         })));
-        Ok(Self { _tray: tray })
+        Ok(Self {
+            _tray: tray,
+            toggle,
+        })
+    }
+
+    fn show_shortcut(&self, shortcut: &Keystroke) {
+        if let Err(error) = self.toggle.set_accelerator(accelerator(shortcut)) {
+            log::error!("菜单里的快捷键没有更新：{error}");
+        }
     }
 }
 
-/// 临时图标：一个屏幕轮廓，上面三分之一填实。正式图标在第 8 步做。
+fn accelerator(shortcut: &Keystroke) -> Option<Accelerator> {
+    let (modifiers, key) = hotkey::physical(shortcut).ok()?;
+    Some(Accelerator::new(modifiers, key))
+}
+
+/// 图标由 `scripts/draw-icons.swift` 画。
 fn icon() -> anyhow::Result<Icon> {
-    const SIZE: u32 = 36;
-    let mut rgba = Vec::with_capacity((SIZE * SIZE * 4) as usize);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let inside = (3..33).contains(&x) && (6..30).contains(&y);
-            let hollow = (6..30).contains(&x) && (15..27).contains(&y);
-            let alpha = if inside && !hollow { 255 } else { 0 };
-            rgba.extend([0, 0, 0, alpha]);
-        }
-    }
-    Icon::from_rgba_with_scale(rgba, SIZE, SIZE, 2.).context("菜单栏图标数据不对")
+    let png = include_bytes!("../../../assets/status-icon.png");
+    let picture = image::load_from_memory(png)
+        .context("菜单栏图标解码失败")?
+        .into_rgba8();
+    let (width, height) = picture.dimensions();
+    Icon::from_rgba_with_scale(picture.into_raw(), width, height, 2.).context("菜单栏图标数据不对")
 }

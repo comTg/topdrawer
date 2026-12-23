@@ -1,4 +1,4 @@
-use gpui::{Rgba, WindowAppearance, rgb};
+use gpui::{App, Rgba, WindowAppearance, rgb};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
@@ -16,7 +16,13 @@ pub struct Theme {
 }
 
 impl Theme {
-    pub fn for_appearance(appearance: WindowAppearance) -> Self {
+    /// 组件库的控件（笔记输入框、设置里的开关）颜色取自它自己的主题，一起换。
+    pub fn apply(appearance: WindowAppearance, cx: &mut App) -> Self {
+        gpui_component::Theme::change(appearance, None, cx);
+        Self::for_appearance(appearance)
+    }
+
+    fn for_appearance(appearance: WindowAppearance) -> Self {
         match appearance {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => Self {
                 background: rgb(0x1e1e1e),

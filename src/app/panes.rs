@@ -118,6 +118,14 @@ impl<T: Clone + PartialEq> ListPane<T> {
         removed
     }
 
+    /// 只留最前面 `limit` 条，返回去掉的。
+    pub fn truncate(&mut self, limit: usize) -> Vec<T> {
+        let mut items = self.items.clone();
+        let removed = items.split_off(limit.min(items.len()));
+        self.set_items(items);
+        removed
+    }
+
     /// 去掉选中的条目并返回，改为选中紧跟着的那一项，方便连续删除。
     pub fn remove_selected(&mut self) -> Vec<T> {
         let removed: Vec<_> = self.selected_items().cloned().collect();
