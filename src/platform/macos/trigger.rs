@@ -5,7 +5,10 @@ use global_hotkey::{Error, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, 
 use gpui::Keystroke;
 
 use super::{hotkey, top_edge::TopEdge};
-use crate::platform::{EventSender, PlatformEvent, Trigger};
+use crate::{
+    platform::{EventSender, PlatformEvent, Trigger},
+    text::tr,
+};
 
 pub struct MacTrigger {
     /// 释放它就会注销快捷键。第一次设快捷键时才建。
@@ -40,11 +43,13 @@ impl MacTrigger {
 impl Trigger for MacTrigger {
     fn set_shortcut(&mut self, shortcut: Option<&Keystroke>) -> anyhow::Result<()> {
         if self.manager.is_none() {
-            self.manager = Some(GlobalHotKeyManager::new().context("注册不了")?);
+            self.manager = Some(GlobalHotKeyManager::new().context(cannot_register())?);
         }
-        let manager = self.manager.as_ref().context("注册不了")?;
+        let manager = self.manager.as_ref().context(cannot_register())?;
         if let Some(old) = self.current.take() {
-            manager.unregister(old).context("旧的停不掉")?;
+            manager
+                .unregister(old)
+                .context(tr("旧的停不掉", "can't replace the old shortcut"))?;
         }
         let Some(shortcut) = shortcut else {
             return Ok(());
@@ -52,10 +57,16 @@ impl Trigger for MacTrigger {
         let (modifiers, key) = hotkey::physical(shortcut)?;
         let hotkey = HotKey::new(Some(modifiers), key);
         manager.register(hotkey).map_err(|error| match error {
-            Error::AlreadyRegistered(_) => anyhow!("已经被别的应用占用"),
-            error => anyhow!("注册不了：{error}"),
+            Error::AlreadyRegistered(_) => {
+                anyhow!(tr("已经被别的应用占用", "is already used by another app"))
+            }
+            error => anyhow!("{}{}{error}", cannot_register(), tr("：", ": ")),
         })?;
         self.current = Some(hotkey);
         Ok(())
     }
+}
+
+fn cannot_register() -> &'static str {
+    tr("注册不了", "can't be registered")
 }

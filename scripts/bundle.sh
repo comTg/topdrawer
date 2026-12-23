@@ -29,7 +29,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh-Hans</string>
+    <string>en</string>
     <key>CFBundleExecutable</key>
     <string>topdrawer</string>
     <key>CFBundleIconFile</key>
@@ -38,6 +38,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <string>$bundle_id</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+    </array>
     <key>CFBundleName</key>
     <string>topdrawer</string>
     <key>CFBundlePackageType</key>

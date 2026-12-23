@@ -245,3 +245,34 @@ fn the_folder_button_opens_the_shelf(cx: &mut TestAppContext) {
     window.simulate_click(button, Modifiers::default());
     assert_eq!(cx.opened_path(), Some(dir.path().join("files")));
 }
+
+#[gpui::test]
+fn messages_follow_the_language(cx: &mut TestAppContext) {
+    set_language(Language::English);
+    let (dir, state) = open_state(cx);
+    state.update(cx, |state, cx| {
+        state.import_files(vec!["/没有这个目录/a.txt".into()], cx);
+    });
+    assert_eq!(notice(&state, cx).unwrap(), "Copying…");
+    cx.run_until_parked();
+    let failed = notice(&state, cx).unwrap();
+    assert!(failed.starts_with("“a.txt” wasn't copied: "), "{failed}");
+
+    // 暂存区所在的文件夹。
+    state.update(cx, |state, cx| {
+        state.import_files(vec![dir.path().to_owned()], cx);
+    });
+    cx.run_until_parked();
+    let refused = notice(&state, cx).unwrap();
+    assert!(
+        refused.ends_with(" wasn't copied: it contains the shelf itself"),
+        "{refused}"
+    );
+
+    let pressed = gpui::Keystroke::parse("cmd-c").unwrap();
+    state.update(cx, |state, cx| {
+        assert!(!state.set_shortcut(&pressed, cx));
+        let error = state.preferences().shortcut_error().unwrap();
+        assert_eq!(error, "Use at least two modifier keys");
+    });
+}

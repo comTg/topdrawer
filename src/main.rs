@@ -1,17 +1,18 @@
 mod app;
 mod platform;
 mod store;
+mod text;
 mod ui;
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{App, AppContext, QuitMode, WindowingRequest};
 
-use app::{AppState, ShortcutChanged};
+use app::{AppState, LanguageChanged, ShortcutChanged};
 use platform::{
-    MacClipboardWatcher, MacFileOps, MacLoginItem, MacStatusItem, MacTrigger, MacUpdater,
-    PlatformEvent, StatusItem, Updater,
+    MacClipboardWatcher, MacFileOps, MacLanguage, MacLoginItem, MacStatusItem, MacTrigger,
+    MacUpdater, PlatformEvent, StatusItem, Updater,
 };
 use store::Store;
 
@@ -44,6 +45,7 @@ fn start(cx: &mut App) {
             Arc::new(MacFileOps),
             Box::new(trigger),
             Box::new(MacLoginItem),
+            Box::new(MacLanguage::new()),
             cx,
         )
     });
@@ -54,12 +56,19 @@ fn start(cx: &mut App) {
     let updater = MacUpdater::start(sender.clone());
     match MacStatusItem::install(sender, &shortcut, updater.is_some()) {
         // 图标跟着订阅一起活着，释放就会消失。
-        Ok(status_item) => cx
-            .subscribe(&state, move |state, _: &ShortcutChanged, cx| {
+        Ok(status_item) => {
+            let status_item = Rc::new(status_item);
+            let same_item = status_item.clone();
+            cx.subscribe(&state, move |_, _: &LanguageChanged, _| {
+                same_item.update_language();
+            })
+            .detach();
+            cx.subscribe(&state, move |state, _: &ShortcutChanged, cx| {
                 let shortcut = &state.read(cx).preferences().settings().shortcut;
                 status_item.show_shortcut(shortcut);
             })
-            .detach(),
+            .detach();
+        }
         // 没有图标，快捷键和顶端滚动还能用，不退出。
         Err(error) => log::error!("{error:#}"),
     }

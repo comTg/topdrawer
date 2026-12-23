@@ -8,7 +8,10 @@ use tray_icon::{
 };
 
 use super::hotkey;
-use crate::platform::{EventSender, PlatformEvent, StatusItem};
+use crate::{
+    platform::{EventSender, PlatformEvent, StatusItem},
+    text::tr,
+};
 
 const TOGGLE: &str = "toggle";
 const CLEAR: &str = "clear";
@@ -20,6 +23,18 @@ pub struct MacStatusItem {
     /// 释放它图标就会消失。
     _tray: TrayIcon,
     toggle: MenuItem,
+    items: Vec<MenuItem>,
+}
+
+fn label(id: &str) -> &'static str {
+    match id {
+        TOGGLE => tr("显示/隐藏", "Show/Hide"),
+        CLEAR => tr("清空剪贴板历史", "Clear Clipboard History"),
+        SETTINGS => tr("设置…", "Settings…"),
+        UPDATE => tr("检查更新…", "Check for Updates…"),
+        QUIT => tr("退出", "Quit"),
+        _ => "",
+    }
 }
 
 impl StatusItem for MacStatusItem {
@@ -28,12 +43,12 @@ impl StatusItem for MacStatusItem {
         shortcut: &Keystroke,
         can_update: bool,
     ) -> anyhow::Result<Self> {
-        let toggle = MenuItem::with_id(TOGGLE, "显示/隐藏", true, accelerator(shortcut));
-        let clear = MenuItem::with_id(CLEAR, "清空剪贴板历史", true, None);
+        let toggle = MenuItem::with_id(TOGGLE, label(TOGGLE), true, accelerator(shortcut));
+        let clear = MenuItem::with_id(CLEAR, label(CLEAR), true, None);
         let separator = PredefinedMenuItem::separator();
-        let settings = MenuItem::with_id(SETTINGS, "设置…", true, None);
-        let update = MenuItem::with_id(UPDATE, "检查更新…", true, None);
-        let quit = MenuItem::with_id(QUIT, "退出", true, None);
+        let settings = MenuItem::with_id(SETTINGS, label(SETTINGS), true, None);
+        let update = MenuItem::with_id(UPDATE, label(UPDATE), true, None);
+        let quit = MenuItem::with_id(QUIT, label(QUIT), true, None);
         let mut items: Vec<&dyn IsMenuItem> = vec![&toggle, &clear, &separator, &settings];
         if can_update {
             items.push(&update);
@@ -59,8 +74,15 @@ impl StatusItem for MacStatusItem {
         })));
         Ok(Self {
             _tray: tray,
+            items: vec![toggle.clone(), clear, settings, update, quit],
             toggle,
         })
+    }
+
+    fn update_language(&self) {
+        for item in &self.items {
+            item.set_text(label(item.id().as_ref()));
+        }
     }
 
     fn show_shortcut(&self, shortcut: &Keystroke) {

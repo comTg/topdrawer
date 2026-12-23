@@ -11,7 +11,7 @@ use std::{
 use anyhow::{Context as _, bail};
 use gpui::SharedString;
 
-use crate::platform::FileOps;
+use crate::{platform::FileOps, text::tr};
 
 /// 复制先落在这里，完成后再改名挪出去，列表里不会出现半个文件。
 const INCOMING: &str = ".incoming";
@@ -82,14 +82,22 @@ impl Shelf {
     /// 复制一份进来，重名加序号。大文件很慢，别在界面线程上调。
     /// 本来就在暂存区里的返回 `None`。
     pub fn import(&self, source: &Path, ops: &dyn FileOps) -> anyhow::Result<Option<PathBuf>> {
-        let name = source.file_name().context("没有文件名")?;
+        let name = source
+            .file_name()
+            .context(tr("没有文件名", "it has no file name"))?;
         let dir = self.dir.canonicalize()?;
-        let parent = source.parent().context("没有上级目录")?.canonicalize()?;
+        let parent = source
+            .parent()
+            .context(tr("没有上级目录", "it has no parent folder"))?
+            .canonicalize()?;
         if parent == dir {
             return Ok(None);
         }
         if dir.starts_with(parent.join(name)) {
-            bail!("不能把暂存区所在的文件夹放进暂存区");
+            bail!(tr(
+                "不能把暂存区所在的文件夹放进暂存区",
+                "it contains the shelf itself"
+            ));
         }
 
         // 每次复制用单独的子目录，同名文件同时进来也不冲突。

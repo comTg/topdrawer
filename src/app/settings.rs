@@ -1,11 +1,14 @@
-//! 用户能改的设置：快捷键、历史条数、开机启动。
+//! 用户能改的设置：快捷键、历史条数、语言、开机启动。
 
 use gpui::{Context, EventEmitter, Keystroke, Modifiers, SharedString};
 use gpui_component::kbd::Kbd;
 use serde::{Deserialize, Serialize};
 
 use super::AppState;
-use crate::platform::{LoginItem, Trigger};
+use crate::{
+    platform::{LanguageSetting, LoginItem, Trigger},
+    text::{self, Language, tr},
+};
 
 pub const HISTORY_LIMITS: [usize; 4] = [20, 50, 100, 200];
 
@@ -56,9 +59,15 @@ pub struct ShortcutChanged;
 
 impl EventEmitter<ShortcutChanged> for AppState {}
 
+/// 换了界面语言。画在窗口里的会自己重画，别处的要跟着改。
+pub struct LanguageChanged;
+
+impl EventEmitter<LanguageChanged> for AppState {}
+
 /// 设置和它们背后的系统功能。
 pub struct Preferences {
     settings: Settings,
+    language: Box<dyn LanguageSetting>,
     trigger: Box<dyn Trigger>,
     login_item: Box<dyn LoginItem>,
     shortcut_error: Option<SharedString>,
@@ -70,9 +79,13 @@ impl Preferences {
         settings: Settings,
         trigger: Box<dyn Trigger>,
         login_item: Box<dyn LoginItem>,
+        language: Box<dyn LanguageSetting>,
     ) -> Self {
+        // 要在最前面，下面注册不了快捷键时就有文字要给用户看。
+        text::set_language(language.preferred());
         let mut this = Self {
             settings,
+            language,
             trigger,
             login_item,
             shortcut_error: None,
@@ -99,6 +112,11 @@ impl Preferences {
     /// 没打包时不支持，返回 `None`。
     pub fn launch_at_login(&self) -> Option<bool> {
         self.login_item.is_enabled()
+    }
+
+    /// 用户指定的语言，`None` 是跟随系统。
+    pub fn language(&self) -> Option<Language> {
+        self.language.chosen()
     }
 
     fn use_shortcut(&mut self) {
@@ -139,7 +157,8 @@ impl AppState {
     pub fn set_shortcut(&mut self, pressed: &Keystroke, cx: &mut Context<Self>) -> bool {
         let preferences = &mut self.preferences;
         let Some(shortcut) = as_shortcut(pressed) else {
-            preferences.shortcut_error = Some("至少要两个修饰键".into());
+            preferences.shortcut_error =
+                Some(tr("至少要两个修饰键", "Use at least two modifier keys").into());
             return false;
         };
         if let Err(error) = preferences.trigger.set_shortcut(Some(&shortcut)) {
@@ -168,6 +187,14 @@ impl AppState {
         }
     }
 
+    /// `None` 是跟随系统。
+    pub fn choose_language(&mut self, language: Option<Language>, cx: &mut Context<Self>) {
+        self.preferences.language.choose(language);
+        text::set_language(self.preferences.language.preferred());
+        cx.emit(LanguageChanged);
+        cx.notify();
+    }
+
     pub fn set_launch_at_login(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.preferences.login_item_error = self
             .preferences
@@ -175,7 +202,7 @@ impl AppState {
             .set_enabled(enabled)
             .inspect_err(|error| log::error!("开机启动没有改成：{error:#}"))
             .err()
-            .map(|error| format!("没有改成：{error}").into());
+            .map(|error| format!("{}{error}", tr("没有改成：", "Couldn't change it: ")).into());
         cx.notify();
     }
 }

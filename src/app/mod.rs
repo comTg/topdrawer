@@ -19,10 +19,10 @@ pub use notes::NotesPane;
 pub use panel::SLIDE;
 use panel::{Effect, PanelState};
 pub use panes::{ListPane, PaneKind, Panes};
-pub use settings::{HISTORY_LIMITS, Preferences, Settings, ShortcutChanged};
+pub use settings::{HISTORY_LIMITS, LanguageChanged, Preferences, Settings, ShortcutChanged};
 
 use crate::{
-    platform::{FileOps, LoginItem, Trigger},
+    platform::{FileOps, LanguageSetting, LoginItem, Trigger},
     store::{Blobs, Session, Store},
 };
 
@@ -54,6 +54,7 @@ impl AppState {
         ops: Arc<dyn FileOps>,
         trigger: Box<dyn Trigger>,
         login_item: Box<dyn LoginItem>,
+        language: Box<dyn LanguageSetting>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.on_app_quit(|this, _| {
@@ -69,7 +70,7 @@ impl AppState {
             closing: None,
             app_icons: Icons::new(ops.clone(), APP_ICON),
             files: Files::new(ops),
-            preferences: Preferences::new(store.load_settings(), trigger, login_item),
+            preferences: Preferences::new(store.load_settings(), trigger, login_item, language),
             store,
         }
     }

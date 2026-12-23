@@ -20,6 +20,7 @@ topdrawer：仿 Unclutter 的下拉面板，从屏幕顶端拉出，并排三栏
 | 路径 | 放什么 |
 | --- | --- |
 | `src/main.rs` | 启动与装配，不写逻辑 |
+| `src/text.rs` | 界面语言 |
 | `src/app/` | 应用状态、面板开合，平台无关 |
 | `src/ui/` | GPUI 视图：面板和三栏 |
 | `src/store/` | 持久化：剪贴板历史、笔记、文件暂存目录 |
@@ -34,6 +35,7 @@ topdrawer：仿 Unclutter 的下拉面板，从屏幕顶端拉出，并排三栏
 ## 规则
 
 - `objc2`、`unsafe`、任何 AppKit 调用只出现在 `src/platform/macos/`。其他模块只依赖 `src/platform/` 里的 trait。
+- 用户看得到的文字都用 `text::tr(中文, 英文)`，两种写在一起。日志不翻译。
 - 每个 `unsafe` 块上方写一行说明它依赖的前提。
 - 不为跨平台预留代码。trait 这一层就是全部的预留。
 - 运行数据放 `~/Library/Application Support/topdrawer/`，不放仓库里。

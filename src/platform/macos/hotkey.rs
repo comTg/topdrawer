@@ -4,6 +4,8 @@ use anyhow::Context as _;
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use gpui::Keystroke;
 
+use crate::text::tr;
+
 pub fn physical(shortcut: &Keystroke) -> anyhow::Result<(Modifiers, Code)> {
     let pressed = shortcut.modifiers;
     let mut modifiers = Modifiers::empty();
@@ -11,7 +13,11 @@ pub fn physical(shortcut: &Keystroke) -> anyhow::Result<(Modifiers, Code)> {
     modifiers.set(Modifiers::ALT, pressed.alt);
     modifiers.set(Modifiers::SHIFT, pressed.shift);
     modifiers.set(Modifiers::META, pressed.platform);
-    let key: HotKey = shortcut.key.parse().ok().context("不能当快捷键")?;
+    let key: HotKey = shortcut
+        .key
+        .parse()
+        .ok()
+        .context(tr("不能当快捷键", "can't be used as a shortcut"))?;
     Ok((modifiers, key.key))
 }
 

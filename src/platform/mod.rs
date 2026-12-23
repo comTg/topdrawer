@@ -10,6 +10,8 @@ use std::{
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{DisplayId, Image, Keystroke, Window};
 
+use crate::text::Language;
+
 /// 平台层发给应用的事件。
 #[derive(Clone, Copy, Debug)]
 pub enum PlatformEvent {
@@ -51,6 +53,8 @@ pub trait StatusItem: Sized {
     -> anyhow::Result<Self>;
     /// 菜单里显示的快捷键。
     fn show_shortcut(&self, shortcut: &Keystroke);
+    /// 换了语言，菜单里的文字跟着换。
+    fn update_language(&self);
 }
 
 /// 剪贴板没有变更通知，只能隔一会儿问一次。读写内容用 GPUI 的接口。
@@ -79,6 +83,15 @@ pub trait Updater {
     fn check(&self);
 }
 
+/// 界面语言。用户在系统设置里也能给单个应用指定，是同一个值，所以每次都现查。
+pub trait LanguageSetting {
+    /// 给本应用指定的，`None` 是跟随系统。
+    fn chosen(&self) -> Option<Language>;
+    /// 现在该用哪种。
+    fn preferred(&self) -> Language;
+    fn choose(&self, language: Option<Language>);
+}
+
 /// GPUI 做不到的窗口调整。
 pub trait PanelWindow {
     /// 鼠标所在的屏幕。面板没打开时 GPUI 拿不到鼠标位置，只能问系统。
@@ -97,6 +110,6 @@ pub trait PanelWindow {
 }
 
 pub use macos::{
-    MacClipboardWatcher, MacFileOps, MacLoginItem, MacPanelWindow, MacStatusItem, MacTrigger,
-    MacUpdater,
+    MacClipboardWatcher, MacFileOps, MacLanguage, MacLoginItem, MacPanelWindow, MacStatusItem,
+    MacTrigger, MacUpdater,
 };

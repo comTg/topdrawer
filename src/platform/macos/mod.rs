@@ -3,6 +3,7 @@
 mod clipboard;
 mod file_ops;
 mod hotkey;
+mod language;
 mod login_item;
 mod panel_window;
 mod screen;
@@ -14,6 +15,7 @@ mod windows;
 
 pub use clipboard::MacClipboardWatcher;
 pub use file_ops::MacFileOps;
+pub use language::MacLanguage;
 pub use login_item::MacLoginItem;
 pub use panel_window::MacPanelWindow;
 pub use status_item::MacStatusItem;

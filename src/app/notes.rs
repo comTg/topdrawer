@@ -8,6 +8,7 @@ use std::{
 use gpui::{Context, Pixels, Point, ScrollHandle, SharedString};
 
 use super::{AppState, PaneKind};
+use crate::text::tr;
 
 /// 输入框绑定在窗口上，窗口重建时靠这些恢复原样。
 pub struct Note {
@@ -222,7 +223,13 @@ impl AppState {
             && let Err(error) = self.files.ops().trash(&path)
         {
             log::error!("{} 没有移到废纸篓：{error:#}", path.display());
-            self.panes.notes.error = Some(format!("没有移到废纸篓：{error}").into());
+            self.panes.notes.error = Some(
+                format!(
+                    "{}{error}",
+                    tr("没有移到废纸篓：", "Couldn't move the note to the Trash: ")
+                )
+                .into(),
+            );
             return;
         }
         self.panes.notes.remove(index);

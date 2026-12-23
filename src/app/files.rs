@@ -8,6 +8,7 @@ use super::{AppState, PaneKind, icons::Icons};
 use crate::{
     platform::FileOps,
     store::{Shelf, ShelfFile},
+    text::tr,
 };
 
 /// 文件图标在界面上的边长。
@@ -40,7 +41,7 @@ impl Files {
 
     /// 栏底部要告诉用户的事：没做成，或者还没做完。
     pub fn notice(&self) -> Option<SharedString> {
-        let copying = (self.copying > 0).then(|| "正在复制…".into());
+        let copying = (self.copying > 0).then(|| tr("正在复制…", "Copying…").into());
         self.error.clone().or(copying)
     }
 }
@@ -81,7 +82,10 @@ impl AppState {
                 for (result, source) in results {
                     match result {
                         Ok(target) => added.extend(target),
-                        Err(error) => this.report("没有复制进来", &source, &error),
+                        Err(error) => {
+                            let what = tr("没有复制进来", " wasn't copied");
+                            this.report(what, &source, &error);
+                        }
                     }
                 }
                 this.refresh_files(cx);
@@ -98,7 +102,8 @@ impl AppState {
         self.files.error = None;
         for file in self.panes.files.remove_selected() {
             if let Err(error) = self.files.ops.trash(&file.path) {
-                self.report("没有移到废纸篓", &file.path, &error);
+                let what = tr("没有移到废纸篓", " wasn't moved to the Trash");
+                self.report(what, &file.path, &error);
             }
         }
         // 没移走的会重新出现在列表里。
@@ -108,7 +113,8 @@ impl AppState {
     fn report(&mut self, what: &str, path: &std::path::Path, error: &anyhow::Error) {
         log::error!("{} {what}：{error:#}", path.display());
         let name = path.file_name().unwrap_or(path.as_os_str());
-        self.files.error = Some(format!("“{}”{what}：{error}", name.display()).into());
+        self.files.error =
+            Some(format!("“{}”{what}{}{error}", name.display(), tr("：", ": ")).into());
     }
 
     pub(super) fn open_selected_files(&self, cx: &mut Context<Self>) {

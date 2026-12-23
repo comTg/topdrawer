@@ -12,10 +12,14 @@ use super::theme::Theme;
 use crate::{
     app::{AppState, HISTORY_LIMITS},
     platform::{MacPanelWindow, PanelWindow},
+    text::{Language, tr},
 };
 
 pub(super) const WIDTH: f32 = 380.;
-pub(super) const HEIGHT: f32 = 176.;
+pub(super) const HEIGHT: f32 = 212.;
+
+/// 开关上从左到右的顺序，`None` 是跟随系统。
+const LANGUAGES: [Option<Language>; 3] = [None, Some(Language::Chinese), Some(Language::English)];
 
 actions!(settings, [CloseSettings]);
 
@@ -50,7 +54,7 @@ pub fn open(state: &Entity<AppState>, cx: &mut App) {
             cx,
         )),
         titlebar: Some(TitlebarOptions {
-            title: Some("设置".into()),
+            title: Some(title().into()),
             ..Default::default()
         }),
         is_resizable: false,
@@ -69,6 +73,10 @@ pub fn open(state: &Entity<AppState>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+fn title() -> &'static str {
+    tr("设置", "Settings")
 }
 
 pub struct SettingsView {
@@ -93,7 +101,12 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&state, window, |_, _, window, cx| {
+            // 可能刚换了语言。
+            window.set_window_title(title());
+            cx.notify();
+        })
+        .detach();
         cx.observe_window_appearance(window, |this, window, cx| {
             this.set_appearance(window.appearance(), cx);
         })
@@ -183,7 +196,7 @@ impl SettingsView {
                 modifiers: recording.held,
                 ..Default::default()
             }),
-            Some(_) => "按下快捷键".into(),
+            Some(_) => tr("按下快捷键", "Press a shortcut").into(),
         };
         div()
             .id("shortcut")
@@ -229,6 +242,29 @@ impl SettingsView {
                 })),
         )
     }
+
+    fn language(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let chosen = self.state.read(cx).preferences().language();
+        let selected = LANGUAGES.iter().position(|language| *language == chosen);
+        // 两种语言用各自的写法，看不懂现在的界面也找得到。
+        let names = LANGUAGES.map(|language| match language {
+            None => tr("跟随系统", "System"),
+            Some(Language::Chinese) => "中文",
+            Some(Language::English) => "English",
+        });
+        div().debug_selector(|| "language".into()).child(
+            TabBar::new("language")
+                .segmented()
+                .small()
+                .when_some(selected, TabBar::selected_index)
+                .children(names)
+                .on_click(cx.listener(|this, index: &usize, _, cx| {
+                    let language = LANGUAGES[*index];
+                    this.state
+                        .update(cx, |state, cx| state.choose_language(language, cx));
+                })),
+        )
+    }
 }
 
 impl Render for SettingsView {
@@ -242,7 +278,7 @@ impl Render for SettingsView {
                 Switch::new("launch-at-login")
                     .checked(enabled)
                     .color(theme.selection)
-                    .accessibility_label("开机启动")
+                    .accessibility_label(tr("开机启动", "Launch at login"))
                     .on_change(cx.listener(|this, enabled: &bool, _, cx| {
                         this.state
                             .update(cx, |state, cx| state.set_launch_at_login(*enabled, cx));
@@ -270,10 +306,11 @@ impl Render for SettingsView {
             .bg(theme.background)
             .text_color(theme.text)
             .text_size(px(13.))
-            .child(row("快捷键", self.shortcut(cx)))
+            .child(row(tr("快捷键", "Shortcut"), self.shortcut(cx)))
             .children(shortcut_error.map(|error| reason(error, theme)))
-            .child(row("历史条数", self.history_limit(cx)))
-            .children(launch_at_login.map(|switch| row("开机启动", switch)))
+            .child(row(tr("历史条数", "History size"), self.history_limit(cx)))
+            .child(row(tr("语言", "Language"), self.language(cx)))
+            .children(launch_at_login.map(|switch| row(tr("开机启动", "Launch at login"), switch)))
             .children(login_item_error.map(|error| reason(error, theme)))
     }
 }

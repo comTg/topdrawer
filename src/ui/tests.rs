@@ -30,6 +30,7 @@ use crate::{
     app::{AppState, ClipContent, ClipEntry, PaneKind, SLIDE, watch_clipboard},
     platform::{ClipboardWatcher, FileOps, MacFileOps},
     store::{Session, Store},
+    text::{Language, set_language},
 };
 
 const COLUMNS: [&str; 3] = ["Clipboard", "Files", "Notes"];
@@ -78,7 +79,16 @@ fn load_state_with(
     let trash = dir.join("trash");
     fs::create_dir_all(&trash).unwrap();
     let ops = Arc::new(TestFileOps { trash });
-    cx.new(|cx| AppState::new(store, ops, Box::new(system.clone()), Box::new(system), cx))
+    cx.new(|cx| {
+        AppState::new(
+            store,
+            ops,
+            Box::new(system.clone()),
+            Box::new(system.clone()),
+            Box::new(system),
+            cx,
+        )
+    })
 }
 
 /// 放掉应用状态，相当于进程退出。
@@ -982,10 +992,27 @@ fn settings_screenshot() {
     let output = concat!(env!("CARGO_MANIFEST_DIR"), "/target/screenshots");
     fs::create_dir_all(output).unwrap();
     let executor = cx.background_executor().clone();
-    for (name, appearance, error) in [
-        ("settings-dark", WindowAppearance::Dark, false),
-        ("settings-light", WindowAppearance::Light, true),
+    for (name, appearance, error, language) in [
+        (
+            "settings-dark",
+            WindowAppearance::Dark,
+            false,
+            Language::Chinese,
+        ),
+        (
+            "settings-light",
+            WindowAppearance::Light,
+            true,
+            Language::Chinese,
+        ),
+        (
+            "settings-english",
+            WindowAppearance::Light,
+            true,
+            Language::English,
+        ),
     ] {
+        set_language(language);
         let dir = tempfile::tempdir().unwrap();
         let state = load_state_with(dir.path(), &executor, FakeSystem::bundled(), &mut cx);
         cx.update(|cx| super::init(&state, cx));

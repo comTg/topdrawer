@@ -1,27 +1,32 @@
-//! 设置窗口：录快捷键、历史条数、开机启动。
+//! 设置窗口：录快捷键、历史条数、语言、开机启动。
 
 use gpui::{Keystroke, Modifiers};
 use gpui_component::kbd::Kbd;
 
 use super::*;
 use crate::{
-    app::OpenPanel,
-    platform::{LoginItem, Trigger},
+    app::{LanguageChanged, OpenPanel},
+    platform::{LanguageSetting, LoginItem, Trigger},
+    text::{language, tr},
     ui::settings::{HEIGHT, SettingsView, WIDTH},
 };
 
-/// 假的系统快捷键和登录项。克隆出来的指向同一份，测试用它看应用做了什么。
+/// 假的系统快捷键、登录项和语言设置。克隆出来的指向同一份，测试用它看应用做了什么。
 #[derive(Clone, Default)]
 pub struct FakeSystem {
     shortcut: Rc<RefCell<Option<Keystroke>>>,
     login: Rc<Cell<Option<bool>>>,
+    language: Rc<Cell<Option<Language>>>,
+    /// 系统的语言，`None` 是测试现在用的那种。
+    system_language: Rc<Cell<Option<Language>>>,
 }
 
 impl Trigger for FakeSystem {
     fn set_shortcut(&mut self, shortcut: Option<&Keystroke>) -> anyhow::Result<()> {
         *self.shortcut.borrow_mut() = None;
         if let Some(shortcut) = shortcut {
-            anyhow::ensure!(shortcut.key != "t", "已经被别的应用占用");
+            let taken = tr("已经被别的应用占用", "is already used by another app");
+            anyhow::ensure!(shortcut.key != "t", taken);
             *self.shortcut.borrow_mut() = Some(shortcut.clone());
         }
         Ok(())
@@ -36,6 +41,21 @@ impl LoginItem for FakeSystem {
     fn set_enabled(&self, enabled: bool) -> anyhow::Result<()> {
         self.login.set(Some(enabled));
         Ok(())
+    }
+}
+
+impl LanguageSetting for FakeSystem {
+    fn chosen(&self) -> Option<Language> {
+        self.language.get()
+    }
+
+    fn preferred(&self) -> Language {
+        let system = self.system_language.get();
+        self.language.get().or(system).unwrap_or(language())
+    }
+
+    fn choose(&self, language: Option<Language>) {
+        self.language.set(language);
     }
 }
 
@@ -231,4 +251,52 @@ fn launch_at_login_follows_the_system(cx: &mut TestAppContext) {
     settings.system.login.set(None);
     settings.window.deactivate_window();
     assert!(settings.window.debug_bounds("launch-at-login").is_none());
+}
+
+#[gpui::test]
+fn switching_the_language_takes_effect_at_once(cx: &mut TestAppContext) {
+    let mut settings = open_settings(cx);
+    settings.system.system_language.set(Some(Language::Chinese));
+    // 三段：跟随系统、中文、English，点最右边或最左边。
+    let click_end = |settings: &mut Fixture, right: bool| {
+        let bounds = settings.window.debug_bounds("language").unwrap();
+        let x = if right {
+            bounds.right() - px(12.)
+        } else {
+            bounds.left() + px(12.)
+        };
+        let position = point(x, bounds.center().y);
+        settings
+            .window
+            .simulate_click(position, Modifiers::default());
+        settings.window.run_until_parked();
+    };
+    let changes = Rc::new(Cell::new(0));
+    let count = changes.clone();
+    let state = settings.state.clone();
+    settings.window.update(|_, cx| {
+        cx.subscribe(&state, move |_, _: &LanguageChanged, _| {
+            count.set(count.get() + 1);
+        })
+        .detach();
+    });
+
+    click_end(&mut settings, true);
+    assert_eq!(settings.system.language.get(), Some(Language::English));
+    assert_eq!(language(), Language::English);
+    assert_eq!(settings.window.window_title().unwrap(), "Settings");
+    assert_eq!(changes.get(), 1, "菜单栏菜单靠它更新");
+
+    // 重启后保持。
+    set_language(Language::Chinese);
+    let dir = tempfile::tempdir().unwrap();
+    let system = settings.system.clone();
+    let executor = settings.window.executor();
+    load_state_with(dir.path(), &executor, system, &mut settings.window);
+    assert_eq!(language(), Language::English);
+
+    click_end(&mut settings, false);
+    assert_eq!(settings.system.language.get(), None);
+    assert_eq!(language(), Language::Chinese);
+    assert_eq!(settings.window.window_title().unwrap(), "设置");
 }

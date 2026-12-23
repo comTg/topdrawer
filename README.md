@@ -8,8 +8,8 @@
 
 <p>
 <picture>
-<source media="(prefers-color-scheme: dark)" srcset="docs/images/zh/opening-dark.png">
-<img src="docs/images/zh/opening-light.png" alt="Scrolling down on the menu bar pulls out a panel with three columns: clipboard, files and notes. Clicking a clipboard entry closes it.">
+<source media="(prefers-color-scheme: dark)" srcset="docs/images/en/opening-dark.png">
+<img src="docs/images/en/opening-light.png" alt="Scrolling down on the menu bar pulls out a panel with three columns: clipboard, files and notes. Clicking a clipboard entry closes it.">
 </picture>
 </p>
 
@@ -17,8 +17,8 @@
 <tr>
 <td width="50%">
 <picture>
-<source media="(prefers-color-scheme: dark)" srcset="docs/images/zh/clipboard-dark.png">
-<img src="docs/images/zh/clipboard-light.png" alt="Clipboard history, with copy, delete and pin buttons on the row under the pointer">
+<source media="(prefers-color-scheme: dark)" srcset="docs/images/en/clipboard-dark.png">
+<img src="docs/images/en/clipboard-light.png" alt="Clipboard history, with copy, delete and pin buttons on the row under the pointer">
 </picture>
 </td>
 <td>
@@ -34,8 +34,8 @@
 <tr>
 <td width="50%">
 <picture>
-<source media="(prefers-color-scheme: dark)" srcset="docs/images/zh/files-dark.png">
-<img src="docs/images/zh/files-light.png" alt="Files on the shelf, two of them selected">
+<source media="(prefers-color-scheme: dark)" srcset="docs/images/en/files-dark.png">
+<img src="docs/images/en/files-light.png" alt="Files on the shelf, two of them selected">
 </picture>
 </td>
 <td>
@@ -51,8 +51,8 @@
 <tr>
 <td width="50%">
 <picture>
-<source media="(prefers-color-scheme: dark)" srcset="docs/images/zh/notes-dark.png">
-<img src="docs/images/zh/notes-light.png" alt="A list of notes next to the one being written">
+<source media="(prefers-color-scheme: dark)" srcset="docs/images/en/notes-dark.png">
+<img src="docs/images/en/notes-light.png" alt="A list of notes next to the one being written">
 </picture>
 </td>
 <td>
@@ -69,13 +69,13 @@
 
 ## Install
 
-You need a Mac with Apple silicon and macOS 13 or later. The interface is only in Chinese for now.
+You need a Mac with Apple silicon and macOS 13 or later. The interface is in English or Chinese. It follows your system language, and you can change it in the settings.
 
 1. Download the zip from [Releases](https://github.com/comTg/topdrawer/releases/latest) and unzip it.
 2. Move `topdrawer.app` to Applications **before** you open it. If you run it from Downloads, it can't update itself.
 3. macOS blocks the first launch because the app isn't notarized by Apple. Click Done, go to System Settings → Privacy & Security, scroll down to topdrawer and click Open Anyway.
 
-There is no Dock icon, only one in the menu bar. The app tells you when there is an update, or you can choose 检查更新… (Check for Updates) from its menu.
+There is no Dock icon, only one in the menu bar. The app tells you when there is an update, or you can choose Check for Updates… from its menu.
 
 ## Use
 

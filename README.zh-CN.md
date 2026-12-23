@@ -69,7 +69,7 @@
 
 ## 安装
 
-需要 Apple 芯片的 Mac，macOS 13 或更新。
+需要 Apple 芯片的 Mac，macOS 13 或更新。界面有中文和英文，跟随系统语言，可以在设置里改。
 
 1. 从 [Releases](https://github.com/comTg/topdrawer/releases/latest) 下载 zip，解压。
 2. 把 `topdrawer.app` 拖进「应用程序」，**再**打开。留在「下载」里直接打开的话，以后收不到更新。

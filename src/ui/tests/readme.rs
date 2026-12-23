@@ -1,4 +1,4 @@
-//! README 的配图，存到 `docs/images/zh/`。界面改了就重新生成：
+//! README 的配图，中英文界面各一套，存到 `docs/images/`。界面改了就重新生成：
 //! `cargo test readme_images -- --ignored`
 //!
 //! 界面是真的，桌面和里面的内容是演示用的。文件图标跟着本机的默认程序走，
@@ -14,6 +14,7 @@ use image::{RgbaImage, imageops};
 use jiff::ZonedDateTime;
 
 use super::*;
+use crate::text::{Language, set_language, tr};
 
 /// 正好一行放四个文件。
 const COLUMN: f32 = 450.;
@@ -343,16 +344,35 @@ fn row(column: PaneKind, index: f32) -> Point<Pixels> {
 }
 
 fn output(name: &str, dark: bool) -> BufWriter<fs::File> {
-    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/images/zh"));
-    fs::create_dir_all(dir).unwrap();
+    let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/images")).join(tr("zh", "en"));
+    fs::create_dir_all(&dir).unwrap();
     let theme = if dark { "dark" } else { "light" };
     BufWriter::new(fs::File::create(dir.join(format!("{name}-{theme}.png"))).unwrap())
 }
 
+/// 每张图一个测试，并行跑。
+macro_rules! images {
+    ($($name:ident: $language:ident, $draw:expr;)*) => {$(
+        #[test]
+        #[ignore = "生成 README 的配图"]
+        fn $name() {
+            set_language(Language::$language);
+            $draw;
+        }
+    )*};
+}
+
+images! {
+    readme_images_closeups_zh: Chinese, draw_closeups();
+    readme_images_closeups_en: English, draw_closeups();
+    readme_images_opening_zh_light: Chinese, film_opening(false);
+    readme_images_opening_zh_dark: Chinese, film_opening(true);
+    readme_images_opening_en_light: English, film_opening(false);
+    readme_images_opening_en_dark: English, film_opening(true);
+}
+
 /// 三栏的特写。
-#[test]
-#[ignore = "生成 README 的配图"]
-fn readme_images_closeups() {
+fn draw_closeups() {
     use PaneKind::{Clipboard, Files, Notes};
     for (name, focused, mouse) in [
         ("clipboard", Clipboard, Some(row(Clipboard, 2.))),
@@ -381,18 +401,6 @@ fn readme_images_closeups() {
             save_frames(output(name, dark), &[(picture, 0)]);
         }
     }
-}
-
-#[test]
-#[ignore = "生成 README 的配图"]
-fn readme_images_opening_light() {
-    film_opening(false);
-}
-
-#[test]
-#[ignore = "生成 README 的配图"]
-fn readme_images_opening_dark() {
-    film_opening(true);
 }
 
 /// 看看历史，点一条，面板收起；回到菜单栏向下滚，面板又拉出来。首尾相接。

@@ -8,7 +8,7 @@ use objc2_foundation::{
     NSDictionary, NSError, NSFileManager, NSPoint, NSRect, NSSize, NSString, NSURL,
 };
 
-use crate::platform::FileOps;
+use crate::{platform::FileOps, text::tr};
 
 pub struct MacFileOps;
 
@@ -52,7 +52,9 @@ impl FileOps for MacFileOps {
 }
 
 fn url(path: &Path) -> anyhow::Result<Retained<NSURL>> {
-    let path = path.to_str().context("路径不是 UTF-8")?;
+    let path = path
+        .to_str()
+        .context(tr("路径不是 UTF-8", "the path isn't UTF-8"))?;
     Ok(NSURL::fileURLWithPath(&NSString::from_str(path)))
 }
 

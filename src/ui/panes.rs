@@ -23,6 +23,7 @@ use super::{
 use crate::{
     app::{APP_ICON, AppState, ClipContent, FILE_ICON, NotesPane, PaneKind},
     store::ShelfFile,
+    text::tr,
 };
 
 const ROW_HEIGHT: f32 = 28.;
@@ -149,10 +150,10 @@ fn clipboard(
                         panes.clipboard.select(index);
                     });
                     NativeMenu::new()
-                        .menu("复制", Box::new(Activate))
+                        .menu(tr("复制", "Copy"), Box::new(Activate))
                         .menu(pin_label(pinned), Box::new(TogglePinned))
                         .separator()
-                        .menu("删除", Box::new(Delete))
+                        .menu(tr("删除", "Delete"), Box::new(Delete))
                         .show(event.position, window, cx);
                 }),
             )
@@ -178,13 +179,13 @@ fn clip_buttons(index: usize, pinned: bool, color: Rgba, cx: &Context<PanelView>
         .child(button(
             "copy-clip",
             icon!("copy"),
-            "复制",
+            tr("复制", "Copy"),
             |this, index, cx| this.copy_clip(index, cx),
         ))
         .child(button(
             "delete-clip",
             icon!("trash"),
-            "删除",
+            tr("删除", "Delete"),
             |this, index, cx| this.delete_clip(index, cx),
         ))
         .child(button(
@@ -238,7 +239,11 @@ fn row(kind: PaneKind, index: usize, colors: ItemColors, cx: &Context<PanelView>
 }
 
 fn pin_label(pinned: bool) -> &'static str {
-    if pinned { "取消置顶" } else { "置顶" }
+    if pinned {
+        tr("取消置顶", "Unpin")
+    } else {
+        tr("置顶", "Pin")
+    }
 }
 
 /// 图标网格。
@@ -327,10 +332,10 @@ fn files(
                         }
                     });
                     NativeMenu::new()
-                        .menu("打开", Box::new(Activate))
-                        .menu("在访达中显示", Box::new(Reveal))
+                        .menu(tr("打开", "Open"), Box::new(Activate))
+                        .menu(tr("在访达中显示", "Show in Finder"), Box::new(Reveal))
                         .separator()
-                        .menu("移到废纸篓", Box::new(Delete))
+                        .menu(tr("移到废纸篓", "Move to Trash"), Box::new(Delete))
                         .show(event.position, window, cx);
                 }),
             )
@@ -376,7 +381,7 @@ fn dragged<'a>(app: &AppState, files: impl Iterator<Item = &'a ShelfFile>) -> Dr
     let files: Vec<_> = files.collect();
     let label = match files.as_slice() {
         [file] => file.name.clone(),
-        files => format!("{} 个项目", files.len()).into(),
+        files => format!("{}{}", files.len(), tr(" 个项目", " items")).into(),
     };
     DraggedFiles {
         icon: files.first().and_then(|file| app.files().icon(file)),
@@ -425,10 +430,15 @@ fn note_list(
         let colors = ItemColors::new(index == notes.current_index(), false, theme);
         let title = match note.title() {
             Some(title) => single_line(preview(title), colors),
-            None => single_line("新笔记".into(), colors).text_color(theme.dim),
+            None => single_line(tr("新笔记", "New note").into(), colors).text_color(theme.dim),
         };
         let delete = (hovered == Some(index)).then(|| {
-            let button = icon_button("delete-note", icon!("trash"), "移到废纸篓", theme.dim);
+            let button = icon_button(
+                "delete-note",
+                icon!("trash"),
+                tr("移到废纸篓", "Move to Trash"),
+                theme.dim,
+            );
             row_buttons().child(row_button(
                 button,
                 index,
@@ -449,7 +459,10 @@ fn note_list(
                 MouseButton::Right,
                 cx.listener(move |_, event: &MouseDownEvent, window, cx| {
                     NativeMenu::new()
-                        .menu("移到废纸篓", Box::new(DeleteNote { index }))
+                        .menu(
+                            tr("移到废纸篓", "Move to Trash"),
+                            Box::new(DeleteNote { index }),
+                        )
                         .show(event.position, window, cx);
                 }),
             )
