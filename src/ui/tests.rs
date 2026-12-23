@@ -51,6 +51,7 @@ impl FileOps for TestFileOps {
     }
 }
 
+/// 数据目录同时只能打开一次，重新打开之前要先用 [`quit`] 放掉旧的。
 fn load_state(
     dir: &Path,
     executor: &BackgroundExecutor,
@@ -60,6 +61,15 @@ fn load_state(
     let trash = dir.join("trash");
     fs::create_dir_all(&trash).unwrap();
     cx.new(|cx| AppState::new(store, Arc::new(TestFileOps { trash }), cx))
+}
+
+/// 放掉应用状态，相当于进程退出。
+fn quit(state: Entity<AppState>, cx: &mut TestAppContext) {
+    let weak = state.downgrade();
+    drop(state);
+    cx.update(|cx| cx.shutdown());
+    cx.run_until_parked();
+    weak.assert_released();
 }
 
 /// 面板已经完全展开。
@@ -86,6 +96,7 @@ fn open_state(cx: &mut TestAppContext) -> (TempDir, Entity<AppState>) {
     for name in ["c.txt", "b.txt", "a.txt"] {
         fs::write(dir.path().join("files").join(name), name).unwrap();
     }
+    drop(store);
     let state = load_state(dir.path(), &executor, cx);
     show_panel(&state, cx);
     (dir, state)
@@ -268,6 +279,7 @@ fn copied_text_enters_history_once_and_survives_restart(cx: &mut TestAppContext)
     }
     assert_eq!(texts(&state, cx), ["a", "c", "b"]);
 
+    quit(state, cx);
     let (state, _) = watched_state(&dir, cx);
     assert_eq!(texts(&state, cx), ["a", "c", "b"]);
 }
@@ -364,6 +376,7 @@ fn clearing_history_removes_pictures_too(cx: &mut TestAppContext) {
     wait(cx);
     assert!(texts(&state, cx).is_empty());
     state.read_with(cx, |state, _| assert!(!state.blobs().contains(&picture)));
+    quit(state, cx);
     let (state, _) = watched_state(&dir, cx);
     assert!(texts(&state, cx).is_empty());
 }
@@ -446,7 +459,7 @@ fn quitting_writes_everything_and_restart_restores_it(cx: &mut TestAppContext) {
     let (dir, state) = open_state(cx);
     let mut window = open_notes(&state, cx);
     window.simulate_input("没到保存时间就退出");
-    cx.update(|cx| cx.shutdown());
+    quit(state, cx);
 
     let executor = cx.executor();
     let state = load_state(dir.path(), &executor, cx);
@@ -507,6 +520,8 @@ fn screenshot() {
         fs::write(files.join(name), "").unwrap();
     }
 
+    drop(store);
+
     for (name, appearance, focused) in [
         ("dark", WindowAppearance::Dark, PaneKind::Clipboard),
         ("light", WindowAppearance::Light, PaneKind::Clipboard),
@@ -539,6 +554,10 @@ fn screenshot() {
             let image = cx.capture_screenshot(window.into()).unwrap();
             image.save(format!("{output}/{name}.png")).unwrap();
         }
+        // 关掉窗口，状态才会释放，下一轮才打得开同一个目录。
+        cx.update_window(window.into(), |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
     }
 }
 

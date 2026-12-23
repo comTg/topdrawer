@@ -7,13 +7,14 @@ mod saver;
 mod shelf;
 
 use std::{
-    fs, io,
+    fs::{self, File, TryLockError},
+    io,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::Context as _;
+use anyhow::{Context as _, bail};
 use gpui::BackgroundExecutor;
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,8 @@ pub struct Store {
     session: Saver,
     blobs: Blobs,
     shelf: Shelf,
+    /// 占着数据目录，进程结束时由系统释放，崩溃也一样。
+    _lock: File,
 }
 
 /// 重启后要恢复的界面状态。
@@ -46,7 +49,11 @@ impl Store {
         Ok(home.join("Library/Application Support/topdrawer"))
     }
 
+    /// 同一个目录同时只能打开一次，两个进程一起写会互相覆盖。
     pub fn open(dir: &Path, executor: &BackgroundExecutor) -> anyhow::Result<Self> {
+        create_private_dir(dir)?;
+        // 要先锁住再碰别的：下面会清理没复制完的文件，那可能是另一个进程正在复制的。
+        let lock = lock(dir)?;
         create_private_dir(&dir.join("clipboard/blobs/thumbs"))?;
         let saver = |name: &str| Saver::new(dir.join(name), executor.clone());
         Ok(Self {
@@ -55,6 +62,7 @@ impl Store {
             session: saver("session.json"),
             blobs: Blobs::new(dir.join("clipboard/blobs")),
             shelf: Shelf::open(dir.join("files"))?,
+            _lock: lock,
         })
     }
 
@@ -101,6 +109,16 @@ impl Store {
         for saver in [&self.history, &self.notes, &self.session] {
             saver.flush();
         }
+    }
+}
+
+fn lock(dir: &Path) -> anyhow::Result<File> {
+    let path = dir.join(".lock");
+    let file = File::create(&path).with_context(|| format!("建不了 {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => bail!("已经有一个 topdrawer 在运行"),
+        Err(TryLockError::Error(error)) => Err(error).context("锁不住数据目录"),
     }
 }
 
@@ -159,6 +177,7 @@ mod tests {
         store.save_notes("# 笔记\n中文");
         store.save_focused(PaneKind::Notes);
         store.flush();
+        drop(store);
 
         let store = open(dir.path(), cx);
         assert_eq!(store.load_history(), entries);
@@ -173,6 +192,23 @@ mod tests {
         assert!(store.load_history().is_empty());
         assert_eq!(store.load_notes(), "");
         assert_eq!(store.load_focused(), None);
+    }
+
+    #[gpui::test]
+    fn a_second_instance_is_refused_and_touches_nothing(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = open(dir.path(), cx);
+        let copying = dir.path().join("files/.incoming/正在复制");
+        fs::write(&copying, "").unwrap();
+
+        let error = Store::open(dir.path(), &cx.executor()).err().unwrap();
+        assert_eq!(error.to_string(), "已经有一个 topdrawer 在运行");
+        assert!(copying.exists(), "不能清掉第一个进程正在复制的文件");
+
+        // 第一个退出后，锁文件还在，但不影响再次打开。
+        drop(first);
+        assert!(dir.path().join(".lock").exists());
+        open(dir.path(), cx);
     }
 
     #[gpui::test]

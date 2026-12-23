@@ -31,7 +31,7 @@ fn start(cx: &mut App) {
         Ok(store) => store,
         Err(error) => {
             // 存不了东西还继续跑，用户写的笔记会丢。
-            log::error!("打不开数据目录，退出：{error:#}");
+            log::error!("启动不了：{error:#}");
             return cx.quit();
         }
     };
