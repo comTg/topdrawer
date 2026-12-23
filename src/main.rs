@@ -47,3 +47,5 @@ fn start(cx: &mut App) {
 fn keep_or_log<T>(result: anyhow::Result<T>) -> Option<T> {
     result.inspect_err(|error| log::error!("{error:#}")).ok()
 }
+
+fn unused_on_purpose() {}
