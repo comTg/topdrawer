@@ -480,7 +480,7 @@ files/                     暂存的文件
 验证：
 
 - [ ] 标签和 `Cargo.toml` 版本不一致时，流程失败，不产生 Release
-- [ ] 推 `v0.1.0`，得到草稿 Release，里面有 zip 和 `appcast.xml`；日志里没有私钥
+- [x] 推 `v0.1.0`，得到草稿 Release，里面有 zip 和 `appcast.xml`；日志里没有私钥
 - [ ] 用浏览器下载 zip，照 `README.md` 操作能装上并打开
 - [ ] 发布 `v0.1.1` 后，在 `0.1.0` 里点「检查更新」，能更新并自动重启到 `0.1.1`，且没有再次被系统拦下
 - [ ] 不手动检查，等定时检查发现新版本，提示窗口能看见，不会被其他窗口挡住
@@ -488,7 +488,7 @@ files/                     暂存的文件
 - [ ] 更新后剪贴板历史、笔记、暂存文件、设置都还在
 - [ ] 更新后快捷键、顶端滚动、开机启动仍然有效；需要重新授权的记下来
 - [ ] `cargo run` 正常运行，菜单里没有「检查更新」
-- [ ] 手动触发发布流程，监视程序自动启动 runner，做完后停掉；产物里有 zip 和 `appcast.xml`，签名用公钥验得过
+- [x] 手动触发发布流程，监视程序自动启动 runner，做完后停掉；产物里有 zip 和 `appcast.xml`，签名用公钥验得过
 
 打包机：
 
@@ -501,8 +501,13 @@ files/                     暂存的文件
 | `/Volumes/Build/topdrawer/start-runner.sh` | 启动 runner，只带必要的环境变量 |
 | `/Volumes/Build/topdrawer/watch.sh` | 每分钟问一次 GitHub，有发布作业在等就启动 runner，空闲 5 分钟后停掉 |
 | `~/Library/LaunchAgents/com.vetoer.topdrawer-runner-watch.plist` | 登录后启动监视程序，系统只认这个位置 |
+| `~/Library/Application Support/topdrawer-runner-watch/` | 启动 `watch.sh` 的小应用，外置盘的授权记在它名下；登录时盘可能还没接上，所以它不能放在盘上。源码是 `/Volumes/Build/topdrawer/launcher.c` |
 
-监视程序只认本仓库里由推标签或手动触发的发布流程，PR 不算。日志在 `~/Library/Logs/topdrawer-runner-watch.log`。
+监视程序只认本仓库里由推标签或手动触发的发布流程，PR 不算。日志在 `~/Library/Logs/topdrawer-runner-watch.log`，runner 自己的在 `/Volumes/Build/topdrawer/runner.log`。
+
+仓库设置：外部贡献者的 PR 一律要批准才能跑；变量 `TOPDRAWER_MACOS_RUNNER` 是 `topdrawer-mac`。runner 没有默认的 `self-hosted` 标签，别的工作流不会误用它。
+
+停用：`launchctl bootout gui/$(id -u)/com.vetoer.topdrawer-runner-watch`，再删掉仓库变量。
 
 风险与退路：
 
@@ -511,6 +516,15 @@ files/                     暂存的文件
 - Sparkle 的窗口或重启和 GPUI 的事件循环配合不上：退到只检查版本，有新版就打开 Releases 页面，由用户手动下载。
 
 验证记录：
+
+2026-12-22。
+
+- 手动触发发布流程：排队约 40 秒后监视程序启动 runner，全程 8 分钟（测试 2 分 47 秒，打包 4 分 18 秒，那次下载缓存是空的）。
+- 下载产物验证：解压后代码签名完好；用应用里的公钥验 zip 的签名通过，把签名改掉一个字符就通不过。日志里没有私钥。
+- 推 `v0.1.0`：约 6 分半建好草稿，里面是 zip 和 `appcast.xml`；公开之前访问更新清单是 404。之后空闲 5 分钟，runner 自己停掉。
+- 用不配对的私钥签名时，`generate_appcast` 只警告、仍算成功，靠 `scripts/verify-appcast.swift` 拦下。
+- 标签和版本不一致：用流程里的同一段命令在本地验过正反两例，没有真推一个错的标签。
+- 测试确认 Sparkle 在重新签名后能加载，要调用的方法都在，我们实现的回调和它声明的类型一致。更新窗口的显示、还焦点要手测。
 
 ## 六、已定的事项
 
