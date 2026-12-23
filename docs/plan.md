@@ -20,11 +20,11 @@
 
 | 需要的能力 | GPUI 0.3.0 提供什么 | 缺口怎么补 |
 | --- | --- | --- |
-| 弹出面板 | `WindowKind::PopUp`：macOS 上是 `NSPanel` + `NonactivatingPanel`，层级 `NSPopUpWindowLevel`（101，高于菜单栏的 24），`CanJoinAllSpaces \| FullScreenAuxiliary` | 无 |
-| 无 Dock 图标 | `App::set_activation_policy(ActivationPolicy::Accessory)` | 无 |
+| 弹出面板 | `WindowKind::PopUp`：macOS 上是 `NSPanel` + `NonactivatingPanel`，层级 `NSPopUpWindowLevel`（101，高于菜单栏的 24），`CanJoinAllSpaces \| FullScreenAuxiliary` | 窗口带 `Titled` 样式，有圆角、阴影和出现动画，用 `objc2` 去掉 |
+| 无 Dock 图标 | `Application::with_windowing(WindowingRequest::Headless)`，在 macOS 上等于启动前设为 `Accessory`，图标不会闪；启动后再切用 `App::set_activation_policy` | 无 |
 | 关掉面板不退出 | `QuitMode::Explicit` | 无 |
-| 透明、毛玻璃背景 | `WindowBackgroundAppearance::Transparent` / `Blurred` | 无 |
-| 面板定位 | `cx.displays()`、`PlatformDisplay::visible_bounds()` | 无 |
+| 透明、毛玻璃背景 | `WindowBackgroundAppearance::Transparent` / `Blurred` | `Blurred` 铺满整个窗口，不能跟着内容滑动，所以面板用不透明底色 |
+| 面板定位 | `cx.displays()`、`PlatformDisplay::visible_bounds()` | 没有窗口时拿不到鼠标位置，用 `NSEvent.mouseLocation` 判断在哪块屏幕 |
 | 窗口显示与隐藏 | 没有 show/hide；有 `remove_window`、`resize`。`Window::set_bounds` 在主干上，0.3.0 没有 | 每次开合重建窗口，或拿原生窗口调 `orderOut` |
 | 原生窗口句柄 | `Window` 实现了 `HasWindowHandle`，macOS 返回 `NSView` 指针 | 无 |
 | 文件拖入 | `on_drop::<ExternalPaths>` | 无 |
@@ -64,7 +64,7 @@ src/
 
 | 接口 | 职责 |
 | --- | --- |
-| `Trigger` | 全局快捷键、顶端滚动，对外只发「开」「合」事件 |
+| `Trigger` | 全局快捷键、顶端滚动，对外只发事件，不知道面板现在是开是合 |
 | `ClipboardWatcher` | 轮询变更计数，发「剪贴板变了」事件，判断是否该跳过 |
 | `StatusItem` | 菜单栏图标和菜单 |
 | `PanelWindow` | GPUI 做不到的窗口调整 |
@@ -132,25 +132,25 @@ files/                     暂存的文件
 
 ### 第 1 步：面板窗口
 
-状态：未开始
+状态：进行中（剩两项要手测）
 
 这一步决定 GPUI 能不能做这个应用。不过就停下来重新评估。
 
 做什么：
 
-1. `ActivationPolicy::Accessory` + `QuitMode::Explicit`
+1. 启动前设为 `Accessory`，`QuitMode::Explicit`
 2. 启动时在鼠标所在屏幕打开一个 `WindowKind::PopUp` 窗口：无标题栏、透明背景、整屏宽、高约 280pt、上沿贴 `visible_bounds` 顶部
 3. 面板里显示最近按下的按键，`Esc` 关闭面板
 
 验证：
 
-- [ ] Dock 和 ⌘Tab 里都没有它
-- [ ] 面板紧贴菜单栏下沿，横跨整屏，菜单栏没被盖住
-- [ ] 面板出现后，原来前台应用的菜单栏标题不变，窗口不变灰
-- [ ] 不点击面板，直接按字母键，面板里能显示按键
+- [x] Dock 和 ⌘Tab 里都没有它
+- [x] 面板紧贴菜单栏下沿，横跨整屏，菜单栏没被盖住
+- [x] 面板出现后，原来前台应用的菜单栏标题不变，窗口不变灰
+- [x] 不点击面板，直接按字母键，面板里能显示按键
 - [ ] 切到另一个桌面，面板还在
 - [ ] 在全屏应用上方能显示
-- [ ] 按 `Esc` 面板消失，`pgrep -x topdrawer` 仍有进程
+- [x] 按 `Esc` 面板消失，`pgrep -x topdrawer` 仍有进程
 
 风险与退路：
 
@@ -159,24 +159,30 @@ files/                     暂存的文件
 
 验证记录：
 
+2026-12-23，主屏 2048×1152pt。结论：GPUI 能做这个应用，继续往下走。
+
+- 激活策略是 `accessory`。面板在 `y=25`、宽 2048、高 280、层级 101，出现前后前台应用和菜单栏归属都没变。
+- 按键用辅助工具直接发给进程，面板收到了；真实键盘没有单独测。
+- 「切到另一个桌面」和「全屏应用上方」没有实测，只在源码里确认窗口带 `CanJoinAllSpaces | FullScreenAuxiliary`。
+
 ### 第 2 步：常驻与唤出
 
-状态：未开始
+状态：进行中（剩两项要手测）
 
 做什么：
 
 1. 菜单栏图标，菜单两项：显示/隐藏、退出
-2. 全局快捷键开合面板，默认 `⌃⌥Space`
-3. 失焦、点面板外、`Esc` 都收起
+2. 全局快捷键开合面板，默认 `⌃⌥D`
+3. 失焦、点面板外、`Esc` 都收起；收起到一半再按快捷键，从当前位置折返
 4. 内容滑入滑出动画，约 150ms
 5. 开合先用「重建窗口」实现，状态放在 `app/`，不放在窗口视图里
 
 验证：
 
 - [ ] 在任意应用里按快捷键都能开合
-- [ ] 日志里「收到快捷键」到「第一帧画完」的间隔，记下数值；超过 100ms 就改用原生 `orderOut` / `orderFront` 保留窗口
-- [ ] 连续开合 50 次，`ps -o rss= -p $(pgrep -x topdrawer)` 前后差距不超过几 MB
-- [ ] 面板收起后静置 1 分钟，`ps -o %cpu= -p $(pgrep -x topdrawer)` 接近 0
+- [x] 日志里「收到快捷键」到「第一帧画完」的间隔，记下数值；超过 100ms 就改用原生 `orderOut` / `orderFront` 保留窗口
+- [x] 连续开合 50 次，`ps -o rss= -p $(pgrep -x topdrawer)` 前后差距不超过几 MB
+- [x] 面板收起后静置 1 分钟，`ps -o %cpu= -p $(pgrep -x topdrawer)` 接近 0
 - [ ] 菜单里点退出，进程结束
 
 风险与退路：
@@ -184,6 +190,20 @@ files/                     暂存的文件
 - `tray-icon`、`global-hotkey` 和 GPUI 的事件循环配合不上：这两样改用 `objc2` 手写（`NSStatusItem`、Carbon 热键）。
 
 验证记录：
+
+2026-12-23。开合事件由临时测试代码从标准输入发出，走的是和快捷键相同的处理路径。
+
+| 项目 | 结果 |
+| --- | --- |
+| 唤出延迟（到第一帧上屏） | release：首次 83ms，之后平均 43ms；调试版首次 259ms，慢在编译着色器 |
+| 内存 | RSS 开始 46MB，开合 50 / 100 / 150 次后 50 / 50 / 51MB |
+| 静置 1 分钟的 CPU | 累计 CPU 时间没有增加，0.0% |
+| release 二进制 | 11MB |
+
+- 延迟低于 100ms，保留「重建窗口」。
+- 记录到 24 次失焦收起，23 次在真实点击后 20ms 内，1 次是切换前台应用，没有误触发。
+- `⌃⌥D` 注册成功，注册用的是独占方式，说明没有和别的应用冲突；还没有用真实键盘按过。
+- 菜单栏图标在两块屏幕上都出现了；菜单还没有用鼠标点过，退出只测了事件处理。
 
 ### 第 3 步：三栏骨架
 
@@ -375,7 +395,7 @@ files/                     暂存的文件
 | 项目名 | `topdrawer` 是工作名；要改就在第 9 步首次发布前改 |
 | Bundle ID | 拟用 `io.github.comtg.topdrawer`，第 8 步打包前定；发布后再改，系统会当成另一个应用 |
 | 开源许可证 | 还没有 `LICENSE`，别人默认无权使用；建议 MIT |
-| 默认快捷键 | `⌃⌥Space`，和你现有的快捷键冲突就换 |
+| 默认快捷键 | `⌃⌥D`。原定的 `⌃⌥Space` 是系统的「选择下一个输入法」，默认启用，不能用 |
 
 ## 七、参考
 

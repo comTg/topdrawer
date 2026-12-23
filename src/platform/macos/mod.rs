@@ -1,5 +1,9 @@
 //! 平台接口的 macOS 实现。`objc2`、`unsafe`、AppKit 调用只出现在这个目录。
 
 mod panel_window;
+mod status_item;
+mod trigger;
 
 pub use panel_window::MacPanelWindow;
+pub use status_item::MacStatusItem;
+pub use trigger::MacTrigger;
