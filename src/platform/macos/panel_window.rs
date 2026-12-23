@@ -5,7 +5,7 @@ use objc2_app_kit::{NSApplication, NSView, NSWindowAnimationBehavior, NSWindowSt
 use objc2_foundation::{NSNumber, ns_string};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use super::screen;
+use super::{screen, windows};
 use crate::platform::PanelWindow;
 
 pub struct MacPanelWindow;
@@ -55,7 +55,7 @@ impl PanelWindow for MacPanelWindow {
             return;
         };
         let app = NSApplication::sharedApplication(main_thread);
-        if app.isActive() {
+        if app.isActive() && windows::from_others(main_thread).is_empty() {
             // 隐藏自己，系统就会激活上一个应用。
             app.hide(None);
         }

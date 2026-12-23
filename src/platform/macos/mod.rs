@@ -9,6 +9,8 @@ mod screen;
 mod status_item;
 mod top_edge;
 mod trigger;
+mod updater;
+mod windows;
 
 pub use clipboard::MacClipboardWatcher;
 pub use file_ops::MacFileOps;
@@ -16,3 +18,4 @@ pub use login_item::MacLoginItem;
 pub use panel_window::MacPanelWindow;
 pub use status_item::MacStatusItem;
 pub use trigger::MacTrigger;
+pub use updater::MacUpdater;

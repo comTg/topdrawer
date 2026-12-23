@@ -4,7 +4,7 @@ use anyhow::Context as _;
 use gpui::Keystroke;
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
-    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, accelerator::Accelerator},
+    menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, accelerator::Accelerator},
 };
 
 use super::hotkey;
@@ -13,6 +13,7 @@ use crate::platform::{EventSender, PlatformEvent, StatusItem};
 const TOGGLE: &str = "toggle";
 const CLEAR: &str = "clear";
 const SETTINGS: &str = "settings";
+const UPDATE: &str = "update";
 const QUIT: &str = "quit";
 
 pub struct MacStatusItem {
@@ -22,16 +23,23 @@ pub struct MacStatusItem {
 }
 
 impl StatusItem for MacStatusItem {
-    fn install(events: EventSender, shortcut: &Keystroke) -> anyhow::Result<Self> {
+    fn install(
+        events: EventSender,
+        shortcut: &Keystroke,
+        can_update: bool,
+    ) -> anyhow::Result<Self> {
         let toggle = MenuItem::with_id(TOGGLE, "显示/隐藏", true, accelerator(shortcut));
-        let menu = Menu::with_items(&[
-            &toggle,
-            &MenuItem::with_id(CLEAR, "清空剪贴板历史", true, None),
-            &PredefinedMenuItem::separator(),
-            &MenuItem::with_id(SETTINGS, "设置…", true, None),
-            &MenuItem::with_id(QUIT, "退出", true, None),
-        ])
-        .context("创建菜单失败")?;
+        let clear = MenuItem::with_id(CLEAR, "清空剪贴板历史", true, None);
+        let separator = PredefinedMenuItem::separator();
+        let settings = MenuItem::with_id(SETTINGS, "设置…", true, None);
+        let update = MenuItem::with_id(UPDATE, "检查更新…", true, None);
+        let quit = MenuItem::with_id(QUIT, "退出", true, None);
+        let mut items: Vec<&dyn IsMenuItem> = vec![&toggle, &clear, &separator, &settings];
+        if can_update {
+            items.push(&update);
+        }
+        items.push(&quit);
+        let menu = Menu::with_items(&items).context("创建菜单失败")?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_icon_templated(icon()?)
@@ -43,6 +51,7 @@ impl StatusItem for MacStatusItem {
                 TOGGLE => PlatformEvent::TogglePanel { at: Instant::now() },
                 CLEAR => PlatformEvent::ClearClipboardHistory,
                 SETTINGS => PlatformEvent::OpenSettings,
+                UPDATE => PlatformEvent::CheckForUpdates,
                 QUIT => PlatformEvent::Quit,
                 _ => return,
             };

@@ -10,8 +10,8 @@ use gpui::{App, AppContext, QuitMode, WindowingRequest};
 
 use app::{AppState, ShortcutChanged};
 use platform::{
-    MacClipboardWatcher, MacFileOps, MacLoginItem, MacStatusItem, MacTrigger, PlatformEvent,
-    StatusItem,
+    MacClipboardWatcher, MacFileOps, MacLoginItem, MacStatusItem, MacTrigger, MacUpdater,
+    PlatformEvent, StatusItem, Updater,
 };
 use store::Store;
 
@@ -51,7 +51,8 @@ fn start(cx: &mut App) {
     app::watch_clipboard(&state, MacClipboardWatcher::general(), cx);
 
     let shortcut = state.read(cx).preferences().settings().shortcut.clone();
-    match MacStatusItem::install(sender, &shortcut) {
+    let updater = MacUpdater::start(sender.clone());
+    match MacStatusItem::install(sender, &shortcut, updater.is_some()) {
         // 图标跟着订阅一起活着，释放就会消失。
         Ok(status_item) => cx
             .subscribe(&state, move |state, _: &ShortcutChanged, cx| {
@@ -77,6 +78,12 @@ fn start(cx: &mut App) {
                     state.update(cx, AppState::clear_history);
                 }
                 PlatformEvent::OpenSettings => ui::open_settings(&state, cx),
+                PlatformEvent::CheckForUpdates => {
+                    if let Some(updater) = &updater {
+                        updater.check();
+                    }
+                }
+                PlatformEvent::UpdateWindowsClosed => ui::return_focus(cx),
                 PlatformEvent::Quit => cx.quit(),
             });
         }

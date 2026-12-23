@@ -20,6 +20,9 @@ pub enum PlatformEvent {
     ClosePanel,
     ClearClipboardHistory,
     OpenSettings,
+    CheckForUpdates,
+    /// 检查更新的窗口都关了。
+    UpdateWindowsClosed,
     Quit,
 }
 
@@ -40,7 +43,9 @@ pub trait LoginItem {
 
 /// 菜单栏图标和菜单。存活期间有效。
 pub trait StatusItem: Sized {
-    fn install(events: EventSender, shortcut: &Keystroke) -> anyhow::Result<Self>;
+    /// `can_update` 为假时，菜单里没有「检查更新」。
+    fn install(events: EventSender, shortcut: &Keystroke, can_update: bool)
+    -> anyhow::Result<Self>;
     /// 菜单里显示的快捷键。
     fn show_shortcut(&self, shortcut: &Keystroke);
 }
@@ -63,6 +68,12 @@ pub trait FileOps: Send + Sync {
     fn icon(&self, path: &Path) -> Option<Image>;
 }
 
+/// 自动更新。存活期间定时检查，发现新版会自己弹窗口。
+pub trait Updater {
+    /// 马上检查一次，有没有新版都告诉用户。
+    fn check(&self);
+}
+
 /// GPUI 做不到的窗口调整。
 pub trait PanelWindow {
     /// 鼠标所在的屏幕。面板没打开时 GPUI 拿不到鼠标位置，只能问系统。
@@ -74,9 +85,11 @@ pub trait PanelWindow {
     /// 窗口都关掉以后，把焦点还给原来的应用。
     ///
     /// 面板平时不激活本应用，用不着还；但拖文件进来时 GPUI 会强行激活。
+    /// 更新窗口还开着就不还，那是系统开的，GPUI 不知道。
     fn return_focus();
 }
 
 pub use macos::{
     MacClipboardWatcher, MacFileOps, MacLoginItem, MacPanelWindow, MacStatusItem, MacTrigger,
+    MacUpdater,
 };

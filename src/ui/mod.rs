@@ -24,11 +24,14 @@ pub fn init(state: &Entity<AppState>, cx: &mut App) {
     panel::bind_keys(cx);
     settings::bind_keys(cx);
     panel::init(state, cx);
-    // 设置窗口开着时不能还：还焦点靠隐藏整个应用，会把它一起藏掉。
-    cx.on_window_closed(|cx, _| {
-        if cx.windows().is_empty() {
-            MacPanelWindow::return_focus();
-        }
-    })
-    .detach();
+    cx.on_window_closed(|cx, _| return_focus(cx)).detach();
+}
+
+/// 窗口都关掉了，把焦点还给原来的应用。
+///
+/// 还焦点靠隐藏整个应用，设置窗口还开着时不能还，会把它一起藏掉。
+pub fn return_focus(cx: &App) {
+    if cx.windows().is_empty() {
+        MacPanelWindow::return_focus();
+    }
 }
