@@ -42,8 +42,9 @@ topdrawer（工作名）：仿 Unclutter 的下拉面板，从屏幕顶端拉出
 
 ```sh
 cargo run                 # 运行
-cargo test                # 单元测试（状态模型、持久化）
-cargo clippy -- -D warnings
+cargo test                # 单元测试和视图测试，不弹窗口
+cargo test screenshot -- --ignored   # 离屏截图，存到 target/screenshots/
+cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
 
@@ -53,11 +54,13 @@ cargo fmt --check
 
 ## 一步做完的标准
 
-1. `cargo clippy -- -D warnings` 和 `cargo test` 通过
+1. `cargo clippy --all-targets -- -D warnings` 和 `cargo test` 通过
 2. `docs/plan.md` 里该步骤的验证清单逐项实测，结果写进该步骤的「验证记录」
 3. 更新该步骤的状态
 
 界面和系统行为靠手工清单验证，清单里写明看到什么算通过。纯逻辑写单元测试。
+
+用户平时就在这台机器上工作。能用测试窗口和离屏截图验证的，不要在桌面上启动应用；必须上桌面的项目留给用户手测，或者先问。
 
 ## 不入库
 

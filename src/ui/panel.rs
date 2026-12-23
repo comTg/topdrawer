@@ -3,24 +3,39 @@ use std::time::Instant;
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, KeyBinding, Render, Window,
     WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, actions, div, point,
-    prelude::*, px, relative, rgb, size,
+    prelude::*, px, relative, size,
 };
 
+use super::{panes, theme::Theme};
 use crate::{
-    app::{AppState, OpenPanel},
+    app::{AppState, OpenPanel, PaneKind, Panes},
     platform::{MacPanelWindow, PanelWindow},
 };
 
-const PANEL_HEIGHT: f32 = 280.;
+pub(super) const PANEL_HEIGHT: f32 = 280.;
 
-actions!(panel, [Close]);
+actions!(
+    panel,
+    [Close, FocusNext, FocusPrevious, SelectNext, SelectPrevious]
+);
 
 pub fn init(state: &Entity<AppState>, cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Close, Some("Panel"))]);
+    bind_keys(cx);
     cx.subscribe(state, |state, event: &OpenPanel, cx| {
         open_window(state, event.requested_at, cx);
     })
     .detach();
+}
+
+pub(super) fn bind_keys(cx: &mut App) {
+    let context = Some("Panel");
+    cx.bind_keys([
+        KeyBinding::new("escape", Close, context),
+        KeyBinding::new("tab", FocusNext, context),
+        KeyBinding::new("shift-tab", FocusPrevious, context),
+        KeyBinding::new("down", SelectNext, context),
+        KeyBinding::new("up", SelectPrevious, context),
+    ]);
 }
 
 /// 在鼠标所在屏幕打开面板窗口：整屏宽，上沿贴着菜单栏下沿。
@@ -61,26 +76,34 @@ fn open_window(state: Entity<AppState>, requested_at: Instant, cx: &mut App) {
     .detach_and_log_err(cx);
 }
 
-struct PanelView {
+pub struct PanelView {
     state: Entity<AppState>,
-    focus_handle: FocusHandle,
+    pub(super) theme: Theme,
+    /// 顺序和 [`PaneKind::ALL`] 一致。
+    pane_focus: [FocusHandle; 3],
     /// 窗口刚建好时还不是激活状态，不能当成失焦。
     was_active: bool,
 }
 
 impl PanelView {
-    fn new(
+    pub(super) fn new(
         state: Entity<AppState>,
         requested_at: Instant,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe_in(&state, window, |_, state, window, cx| {
+        cx.observe_in(&state, window, |this, state, window, cx| {
             if state.read(cx).panel().is_closed() {
                 window.remove_window();
             } else {
+                this.sync_focus(window, cx);
                 cx.notify();
             }
+        })
+        .detach();
+        cx.observe_window_appearance(window, |this, window, cx| {
+            this.theme = Theme::for_appearance(window.appearance());
+            cx.notify();
         })
         .detach();
         cx.observe_window_activation(window, Self::on_activation)
@@ -94,13 +117,30 @@ impl PanelView {
             });
         });
 
-        let focus_handle = cx.focus_handle();
-        window.focus(&focus_handle, cx);
-        Self {
+        let this = Self {
             state,
-            focus_handle,
+            theme: Theme::for_appearance(window.appearance()),
+            pane_focus: PaneKind::ALL.map(|_| cx.focus_handle()),
             was_active: false,
+        };
+        this.sync_focus(window, cx);
+        this
+    }
+
+    /// 焦点以状态为准，窗口跟着它走。
+    fn sync_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.state.read(cx).panes.focused();
+        let handle = &self.pane_focus[focused as usize];
+        if !handle.is_focused(window) {
+            window.focus(handle, cx);
         }
+    }
+
+    pub fn update_panes(&self, cx: &mut Context<Self>, update: impl FnOnce(&mut Panes)) {
+        self.state.update(cx, |state, cx| {
+            update(&mut state.panes);
+            cx.notify();
+        });
     }
 
     fn on_activation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -116,17 +156,31 @@ impl PanelView {
 impl Render for PanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
-        let panel = self.state.read(cx).panel();
-        let hidden_fraction = 1. - panel.visible_fraction(now);
-        if panel.is_sliding(now) {
+        let theme = self.theme;
+        let state = self.state.clone();
+        let state = state.read(cx);
+        let hidden_fraction = 1. - state.panel().visible_fraction(now);
+        if state.panel().is_sliding(now) {
             window.request_animation_frame();
         }
+        let columns = panes::render(&state.panes, &self.pane_focus, theme, cx);
 
         div()
             .key_context("Panel")
-            .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &Close, _, cx| {
                 this.state.update(cx, AppState::dismiss_panel);
+            }))
+            .on_action(cx.listener(|this, _: &FocusNext, _, cx| {
+                this.update_panes(cx, Panes::focus_next);
+            }))
+            .on_action(cx.listener(|this, _: &FocusPrevious, _, cx| {
+                this.update_panes(cx, Panes::focus_previous);
+            }))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
+                this.update_panes(cx, Panes::select_next);
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| {
+                this.update_panes(cx, Panes::select_previous);
             }))
             .size_full()
             .overflow_hidden()
@@ -136,11 +190,12 @@ impl Render for PanelView {
                     .top(relative(-hidden_fraction))
                     .size_full()
                     .flex()
-                    .items_center()
-                    .justify_center()
-                    .bg(rgb(0x1e1e1e))
-                    .text_color(rgb(0xffffff))
-                    .child("topdrawer"),
+                    .bg(theme.background)
+                    .border_b_1()
+                    .border_color(theme.divider)
+                    .text_color(theme.text)
+                    .text_size(px(13.))
+                    .children(columns),
             )
     }
 }
