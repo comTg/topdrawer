@@ -1,0 +1,61 @@
+# CLAUDE.md
+
+topdrawer（工作名）：仿 Unclutter 的下拉面板，从屏幕顶端拉出，并排三栏——剪贴板历史、文件暂存、笔记。
+
+目的是学 Rust 和 GPUI，不是做产品。只做 macOS。
+
+## 先读
+
+- 开发方案、每一步的验证方法和进度：`docs/plan.md`
+- 动手前看方案里当前步骤；做法要偏离方案时，先改方案再改代码
+
+## 技术栈
+
+- Rust（edition 2024）+ `gpui` / `gpui_platform`，版本写死，两个 crate 一起升级
+- 系统集成用 `objc2` 系列直接调 AppKit
+- 查 GPUI 的 API 时，看 docs.rs 上与 `Cargo.lock` 一致的版本，不看 latest；GPUI 还没到 1.0，版本间接口会变
+
+## 目录约定
+
+| 路径 | 放什么 |
+| --- | --- |
+| `src/main.rs` | 启动与装配，不写逻辑 |
+| `src/app/` | 应用状态、面板开合，平台无关 |
+| `src/ui/` | GPUI 视图：面板和三栏 |
+| `src/store/` | 持久化：剪贴板历史、笔记、文件暂存目录 |
+| `src/platform/` | 平台接口（trait）和 `macos/` 实现 |
+| `docs/` | 方案和设计文档 |
+| `scripts/` | 打包、验证用的脚本 |
+
+## 规则
+
+- `objc2`、`unsafe`、任何 AppKit 调用只出现在 `src/platform/macos/`。其他模块只依赖 `src/platform/` 里的 trait。
+- 每个 `unsafe` 块上方写一行说明它依赖的前提。
+- 不为跨平台预留代码。trait 这一层就是全部的预留。
+- 运行数据放 `~/Library/Application Support/topdrawer/`，不放仓库里。
+- 用户的文件不硬删除：从暂存区移除走废纸篓，拖入默认复制。
+
+## 命令
+
+```sh
+cargo run                 # 运行
+cargo test                # 单元测试（状态模型、持久化）
+cargo clippy -- -D warnings
+cargo fmt --check
+```
+
+本机只装了 Command Line Tools，没有完整 Xcode，所以 `gpui_platform` 必须开 `runtime_shaders`，否则构建时找不到 `metal` 编译器。
+
+本机内存紧张，首次全量编译用 `cargo build -j 4`。
+
+## 一步做完的标准
+
+1. `cargo clippy -- -D warnings` 和 `cargo test` 通过
+2. `docs/plan.md` 里该步骤的验证清单逐项实测，结果写进该步骤的「验证记录」
+3. 更新该步骤的状态
+
+界面和系统行为靠手工清单验证，清单里写明看到什么算通过。纯逻辑写单元测试。
+
+## 不入库
+
+`target/`、运行数据、`.DS_Store`。
