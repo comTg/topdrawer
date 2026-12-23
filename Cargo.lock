@@ -5956,6 +5956,7 @@ dependencies = [
  "gpui_platform",
  "gpui_platform_apple",
  "image",
+ "jiff 1.1.1",
  "log",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

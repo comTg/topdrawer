@@ -204,7 +204,7 @@ impl SettingsView {
                 } else {
                     button
                         .border_color(theme.divider)
-                        .bg(theme.focused_background)
+                        .bg(theme.header)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.start_recording(window, cx);
                         }))
@@ -234,7 +234,9 @@ impl SettingsView {
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = self.theme;
-        let error = self.state.read(cx).preferences().error();
+        let preferences = self.state.read(cx).preferences();
+        let shortcut_error = preferences.shortcut_error();
+        let login_item_error = preferences.login_item_error();
         let launch_at_login = self.launch_at_login.map(|enabled| {
             div().debug_selector(|| "launch-at-login".into()).child(
                 Switch::new("launch-at-login")
@@ -269,9 +271,10 @@ impl Render for SettingsView {
             .text_color(theme.text)
             .text_size(px(13.))
             .child(row("快捷键", self.shortcut(cx)))
+            .children(shortcut_error.map(|error| reason(error, theme)))
             .child(row("历史条数", self.history_limit(cx)))
             .children(launch_at_login.map(|switch| row("开机启动", switch)))
-            .children(error.map(|error: SharedString| div().text_color(theme.notice).child(error)))
+            .children(login_item_error.map(|error| reason(error, theme)))
     }
 }
 
@@ -283,4 +286,14 @@ fn row(label: &'static str, control: impl IntoElement) -> Div {
         .justify_between()
         .child(label)
         .child(control)
+}
+
+/// 没设成的原因，紧跟在那一行下面。
+fn reason(error: SharedString, theme: Theme) -> Div {
+    div()
+        .mt(px(-6.))
+        .text_size(px(12.))
+        .text_right()
+        .text_color(theme.notice)
+        .child(error)
 }

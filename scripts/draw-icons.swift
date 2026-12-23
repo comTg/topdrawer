@@ -1,7 +1,8 @@
 #!/usr/bin/env swift
 // 画应用图标和菜单栏图标，存到 assets/。改了图案就重跑一次：swift scripts/draw-icons.swift
 //
-// 图案是从屏幕顶端拉下来的抽屉：一个圆角框，上半截填实，中间留出拉手。
+// 图案就是这个应用：底板是屏幕，顶上一条是菜单栏，下面垂着三栏面板。
+// 菜单栏图标是同一个图形的简化：屏幕框里垂下一块面板。
 
 import AppKit
 
@@ -24,66 +25,144 @@ func color(_ hex: Int, _ alpha: CGFloat = 1) -> CGColor {
         blue: CGFloat(hex & 0xff) / 255, alpha: alpha)
 }
 
-/// 在 `box` 里画图案，线宽是 `line`。
-func drawer(_ context: CGContext, in box: CGRect, line: CGFloat, radius: CGFloat, _ fill: CGColor) {
-    context.saveGState()
-    context.setFillColor(fill)
-    context.setStrokeColor(fill)
-    context.setLineWidth(line)
-    let frame = box.insetBy(dx: line / 2, dy: line / 2)
-    let outline = CGPath(
-        roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
-    context.addPath(outline)
-    context.strokePath()
-
-    // 抽屉占上面一半，拉手是一道空隙。
-    let front = CGRect(x: box.minX, y: box.midY, width: box.width, height: box.height / 2)
-    let handle = CGRect(
-        x: box.midX - box.width * 0.17, y: front.midY - line * 0.75,
-        width: box.width * 0.34, height: line * 1.2)
-    context.addPath(outline)
-    context.clip()
-    context.addRect(front)
-    context.addPath(
-        CGPath(
-            roundedRect: handle, cornerWidth: handle.height / 2, cornerHeight: handle.height / 2,
-            transform: nil))
-    context.fillPath(using: .evenOdd)
-    context.restoreGState()
+func rounded(_ rect: CGRect, _ radius: CGFloat) -> CGPath {
+    CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
 }
 
+/// 从上沿垂下来的面板，只有下面两个角是圆的。
+func hanging(_ rect: CGRect, _ radius: CGFloat) -> CGPath {
+    let (topLeft, topRight) = (CGPoint(x: rect.minX, y: rect.maxY), CGPoint(x: rect.maxX, y: rect.maxY))
+    let (left, right) = (CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY))
+    let path = CGMutablePath()
+    path.move(to: topLeft)
+    path.addLine(to: topRight)
+    path.addArc(tangent1End: right, tangent2End: left, radius: radius)
+    path.addArc(tangent1End: left, tangent2End: topLeft, radius: radius)
+    path.closeSubpath()
+    return path
+}
+
+extension CGContext {
+    func fill(_ path: CGPath, _ color: CGColor) {
+        addPath(path)
+        setFillColor(color)
+        fillPath()
+    }
+
+    func fill(_ rect: CGRect, _ color: CGColor) {
+        setFillColor(color)
+        fill(rect)
+    }
+
+    /// 把 `path` 填成从上到下的渐变，之后画的都裁在它里面。
+    func fillScreen(_ path: CGPath) {
+        let box = path.boundingBox
+        addPath(path)
+        clip()
+        let gradient = CGGradient(
+            colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: [screenTop, screenBottom] as CFArray,
+            locations: [0, 1])!
+        drawLinearGradient(
+            gradient, start: CGPoint(x: box.midX, y: box.maxY), end: CGPoint(x: box.midX, y: box.minY),
+            options: [])
+    }
+}
+
+let screenTop = color(0x4a9bff)
+let screenBottom = color(0x0a4fb4)
+let menuBar = color(0x062f70, 0.5)
+let white = color(0xffffff)
+let blue = color(0x2b7cf0)
+let gray = color(0xc3ccd8)
+let divider = color(0xdde3ea)
+
+// 菜单栏图标，18pt 的 2 倍。模板图片，颜色由系统按菜单栏深浅来定。
 let statusIcon = bitmap(36) { context, _ in
-    // 模板图片，颜色由系统按菜单栏深浅来定。
-    drawer(context, in: CGRect(x: 3, y: 5, width: 30, height: 26), line: 3, radius: 5, color(0))
+    let screen = CGRect(x: 3, y: 5, width: 30, height: 26)
+    context.setStrokeColor(color(0))
+    context.setLineWidth(2)
+    context.addPath(rounded(screen.insetBy(dx: 1, dy: 1), 5.5))
+    context.strokePath()
+    context.fill(hanging(CGRect(x: 8, y: 16, width: 20, height: 14), 3), color(0))
 }
 try statusIcon.write(to: assets.appendingPathComponent("status-icon.png"))
 
 func appIcon(_ context: CGContext, _ side: CGFloat) {
-    // macOS 的图标网格：1024 的画布上，底板 824，圆角 185。
-    context.scaleBy(x: side / 1024, y: side / 1024)
-    let plate = CGPath(
-        roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824),
-        cornerWidth: 185, cornerHeight: 185, transform: nil)
+    switch side {
+    case 16: tinyIcon(context)
+    case 32: smallIcon(context)
+    default: fullIcon(context, side)
+    }
+}
+
+/// 16 像素：从大图缩下来会糊，按像素格子画，只留面板、选中的一条和一道分隔。
+func tinyIcon(_ context: CGContext) {
+    context.fillScreen(rounded(CGRect(x: 1, y: 1, width: 14, height: 14), 3.2))
+    context.fill(CGRect(x: 1, y: 13, width: 14, height: 2), menuBar)
+    context.fill(hanging(CGRect(x: 3, y: 6, width: 10, height: 7), 1.5), white)
+    context.fill(CGRect(x: 4, y: 10, width: 3, height: 2), blue)
+    context.fill(CGRect(x: 8, y: 7, width: 1, height: 6), gray)
+}
+
+/// 32 像素：同样按像素格子画，放得下三栏。
+func smallIcon(_ context: CGContext) {
+    context.fillScreen(rounded(CGRect(x: 2, y: 2, width: 28, height: 28), 6.4))
+    context.fill(CGRect(x: 2, y: 26, width: 28, height: 4), menuBar)
+    context.fill(hanging(CGRect(x: 6, y: 12, width: 20, height: 14), 3), white)
+    for x in [12, 19] {
+        context.fill(CGRect(x: x, y: 12, width: 1, height: 14), gray)
+    }
+    context.fill(CGRect(x: 7, y: 21, width: 4, height: 3), blue)
+    context.fill(CGRect(x: 7, y: 17, width: 4, height: 2), gray)
+    context.fill(CGRect(x: 14, y: 20, width: 4, height: 4), gray)
+    context.fill(CGRect(x: 21, y: 22, width: 4, height: 2), gray)
+    context.fill(CGRect(x: 21, y: 18, width: 3, height: 2), gray)
+}
+
+func fullIcon(_ context: CGContext, _ side: CGFloat) {
+    // macOS 的图标网格：1024 的画布上，底板 824，圆角 185。阴影不跟着缩放，要自己乘。
+    let scale = side / 1024
+    context.scaleBy(x: scale, y: scale)
+    let screen = rounded(CGRect(x: 100, y: 100, width: 824, height: 824), 185)
     context.saveGState()
-    context.setShadow(offset: CGSize(width: 0, height: -10 * side / 1024), blur: 24 * side / 1024, color: color(0, 0.3))
-    context.addPath(plate)
-    context.setFillColor(color(0x0a64d8))
-    context.fillPath()
+    context.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 24 * scale, color: color(0, 0.3))
+    context.fill(screen, screenBottom)
     context.restoreGState()
 
+    context.fillScreen(screen)
+    context.fill(CGRect(x: 100, y: 816, width: 824, height: 108), menuBar)
+
+    let panel = CGRect(x: 184, y: 384, width: 656, height: 432)
     context.saveGState()
-    context.addPath(plate)
-    context.clip()
-    let gradient = CGGradient(
-        colorsSpace: CGColorSpace(name: CGColorSpace.sRGB),
-        colors: [color(0x3f93ff), color(0x0a4fb4)] as CFArray, locations: [0, 1])!
-    context.drawLinearGradient(
-        gradient, start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 100), options: [])
+    context.setShadow(
+        offset: CGSize(width: 0, height: -20 * scale), blur: 56 * scale, color: color(0x00102a, 0.5))
+    context.fill(hanging(panel, 76), white)
     context.restoreGState()
 
-    drawer(
-        context, in: CGRect(x: 272, y: 304, width: 480, height: 416), line: 44, radius: 72,
-        color(0xffffff))
+    let column = panel.width / 3
+    for index in 1...2 {
+        let x = panel.minX + column * CGFloat(index)
+        context.fill(CGRect(x: x - 5, y: panel.minY, width: 10, height: panel.height), divider)
+    }
+    let margin: CGFloat = 36
+    let width = column - 2 * margin
+    /// 第 `index` 栏里的一块，`part` 是占栏宽的多少。
+    func block(_ index: CGFloat, y: CGFloat, height: CGFloat, part: CGFloat = 1, radius: CGFloat = 18, _ color: CGColor) {
+        let x = panel.minX + column * index + margin
+        context.fill(rounded(CGRect(x: x, y: y, width: width * part, height: height), radius), color)
+    }
+    // 剪贴板：几条，选中一条。
+    block(0, y: 708, height: 60, blue)
+    block(0, y: 620, height: 36, gray)
+    block(0, y: 550, height: 36, part: 0.7, gray)
+    block(0, y: 480, height: 36, part: 0.86, gray)
+    // 文件：两个图标。
+    block(1, y: 628, height: width, radius: 30, blue)
+    block(1, y: 480, height: 108, radius: 30, gray)
+    // 笔记：几行字。
+    block(2, y: 732, height: 36, gray)
+    block(2, y: 662, height: 36, part: 0.8, gray)
+    block(2, y: 592, height: 36, part: 0.5, gray)
 }
 
 let iconset = FileManager.default.temporaryDirectory

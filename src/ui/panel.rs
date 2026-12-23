@@ -6,15 +6,16 @@ use gpui::{
     WindowOptions, actions, div, point, prelude::*, px, relative, size,
 };
 
-use gpui_component::input::{InputEvent, TextareaState};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 
-use super::{drag::DraggedFiles, panes, theme::Theme};
+use super::{drag::DraggedFiles, header::SEARCH_CONTEXT, panes, theme::Theme};
 use crate::{
     app::{AppState, OpenPanel, PaneKind, Panes},
     platform::{MacPanelWindow, PanelWindow},
 };
 
 pub(super) const PANEL_HEIGHT: f32 = 280.;
+const CORNER_RADIUS: f32 = 12.;
 /// 拖着文件经过面板时，文件栏跟着亮起来。
 pub(super) const DROP_GROUP: &str = "panel";
 
@@ -24,11 +25,15 @@ actions!(
         Close,
         FocusNext,
         FocusPrevious,
-        SelectNext,
-        SelectPrevious,
+        SelectDown,
+        SelectUp,
+        SelectLeft,
+        SelectRight,
         Activate,
         Delete,
-        Reveal
+        Reveal,
+        OpenSearch,
+        CloseSearch
     ]
 );
 
@@ -53,14 +58,27 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", Close, context),
         KeyBinding::new("tab", FocusNext, context),
         KeyBinding::new("shift-tab", FocusPrevious, context),
-        KeyBinding::new("down", SelectNext, context),
-        KeyBinding::new("up", SelectPrevious, context),
+        KeyBinding::new("down", SelectDown, context),
+        KeyBinding::new("up", SelectUp, context),
+        KeyBinding::new("left", SelectLeft, context),
+        KeyBinding::new("right", SelectRight, context),
         KeyBinding::new("enter", Activate, context),
         KeyBinding::new("backspace", Delete, context),
         KeyBinding::new("cmd-backspace", Delete, context),
         // 输入框自己把 Tab 绑成缩进，在这里改回切换栏，否则进了笔记就出不来。
         KeyBinding::new("tab", FocusNext, Some("Panel > Input")),
         KeyBinding::new("shift-tab", FocusPrevious, Some("Panel > Input")),
+        KeyBinding::new("cmd-f", OpenSearch, context),
+        KeyBinding::new("cmd-f", OpenSearch, Some("Panel > Input")),
+    ]);
+    // 搜索框里只有打字归输入框，上下、回车和 `Esc` 都归列表。
+    let search = format!("{SEARCH_CONTEXT} > Input");
+    let search = Some(search.as_str());
+    cx.bind_keys([
+        KeyBinding::new("down", SelectDown, search),
+        KeyBinding::new("up", SelectUp, search),
+        KeyBinding::new("enter", Activate, search),
+        KeyBinding::new("escape", CloseSearch, search),
     ]);
 }
 
@@ -111,8 +129,11 @@ pub struct PanelView {
     /// 顺序和 [`PaneKind::ALL`] 一致。
     pane_focus: [FocusHandle; 3],
     pub(super) notes: Entity<TextareaState>,
+    /// 正在搜索历史时的输入框。
+    search: Option<Entity<InputState>>,
     /// 窗口刚建好时还不是激活状态，不能当成失焦。
     was_active: bool,
+    has_shadow: bool,
 }
 
 impl PanelView {
@@ -165,7 +186,9 @@ impl PanelView {
             theme: Theme::apply(window.appearance(), cx),
             pane_focus,
             notes,
+            search: None,
             was_active: false,
+            has_shadow: false,
         };
         this.sync_focus(window, cx);
         this
@@ -189,10 +212,62 @@ impl PanelView {
     /// 焦点以状态为准，窗口跟着它走。
     fn sync_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.state.read(cx).panes.focused();
-        let handle = &self.pane_focus[focused as usize];
+        let handle = match &self.search {
+            Some(search) if focused == PaneKind::Clipboard => search.focus_handle(cx),
+            _ => self.pane_focus[focused as usize].clone(),
+        };
         if !handle.is_focused(window) {
-            window.focus(handle, cx);
+            window.focus(&handle, cx);
         }
+    }
+
+    pub(super) fn state(&self) -> &Entity<AppState> {
+        &self.state
+    }
+
+    /// 已经在搜就只把焦点移过去。
+    pub(super) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_none() {
+            let search = cx.new(|cx| InputState::new(window, cx));
+            cx.subscribe(&search, |this, search, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = search.read(cx).value();
+                    this.update_panes(cx, |panes| panes.search_clipboard(&query));
+                }
+            })
+            .detach();
+            self.search = Some(search);
+        }
+        self.update_panes(cx, |panes| panes.focus(PaneKind::Clipboard));
+    }
+
+    #[cfg(test)]
+    pub(super) fn search_for(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(window, cx);
+        let search = self.search.clone().unwrap();
+        search.update(cx, |search, cx| {
+            search.set_value(query.to_owned(), window, cx)
+        });
+        self.update_panes(cx, |panes| panes.search_clipboard(query));
+    }
+
+    pub(super) fn close_search(&mut self, cx: &mut Context<Self>) {
+        self.search = None;
+        self.update_panes(cx, |panes| panes.search_clipboard(""));
+    }
+
+    /// 系统只在开阴影的那一刻算一次形状，所以滑动时不开，停稳了再开。
+    fn update_shadow(&mut self, settled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_shadow == settled {
+            return;
+        }
+        self.has_shadow = settled;
+        // 等这一帧上屏，系统看到的才是新的内容。
+        cx.on_next_frame(window, |this, window, _| {
+            if let Err(error) = MacPanelWindow::set_shadow(window, this.has_shadow) {
+                log::error!("改不了面板的阴影：{error:#}");
+            }
+        });
     }
 
     pub fn update_panes(&self, cx: &mut Context<Self>, update: impl FnOnce(&mut Panes)) {
@@ -243,7 +318,16 @@ impl Render for PanelView {
         if state.panel().is_sliding(now) {
             window.request_animation_frame();
         }
-        let columns = panes::render(&self.state, &self.pane_focus, &self.notes, theme, cx);
+        let settled = state.panel().is_settled(now);
+        let columns = panes::render(
+            &self.state,
+            &self.pane_focus,
+            &self.notes,
+            self.search.as_ref(),
+            theme,
+            cx,
+        );
+        self.update_shadow(settled, window, cx);
 
         div()
             .key_context("Panel")
@@ -256,12 +340,22 @@ impl Render for PanelView {
             .on_action(cx.listener(|this, _: &FocusPrevious, _, cx| {
                 this.update_panes(cx, Panes::focus_previous);
             }))
-            .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                this.update_panes(cx, Panes::select_next);
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| {
+                this.update_panes(cx, Panes::select_down);
             }))
-            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| {
-                this.update_panes(cx, Panes::select_previous);
+            .on_action(cx.listener(|this, _: &SelectUp, _, cx| {
+                this.update_panes(cx, Panes::select_up);
             }))
+            .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
+                this.update_panes(cx, Panes::select_left);
+            }))
+            .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
+                this.update_panes(cx, Panes::select_right);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
+                this.open_search(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseSearch, _, cx| this.close_search(cx)))
             .on_action(cx.listener(|this, _: &Activate, _, cx| {
                 this.state.update(cx, AppState::activate_selection);
             }))
@@ -291,6 +385,7 @@ impl Render for PanelView {
                     .size_full()
                     .flex()
                     .bg(theme.background)
+                    .rounded_b(px(CORNER_RADIUS))
                     .border_b_1()
                     .border_color(theme.divider)
                     .text_color(theme.text)

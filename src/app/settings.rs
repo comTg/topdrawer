@@ -61,7 +61,8 @@ pub struct Preferences {
     settings: Settings,
     trigger: Box<dyn Trigger>,
     login_item: Box<dyn LoginItem>,
-    error: Option<SharedString>,
+    shortcut_error: Option<SharedString>,
+    login_item_error: Option<SharedString>,
 }
 
 impl Preferences {
@@ -74,7 +75,8 @@ impl Preferences {
             settings,
             trigger,
             login_item,
-            error: None,
+            shortcut_error: None,
+            login_item_error: None,
         };
         this.use_shortcut();
         this
@@ -84,9 +86,14 @@ impl Preferences {
         &self.settings
     }
 
-    /// 没设成的原因，显示在设置窗口里。
-    pub fn error(&self) -> Option<SharedString> {
-        self.error.clone()
+    /// 快捷键没设成的原因。
+    pub fn shortcut_error(&self) -> Option<SharedString> {
+        self.shortcut_error.clone()
+    }
+
+    /// 开机启动没改成的原因。
+    pub fn login_item_error(&self) -> Option<SharedString> {
+        self.login_item_error.clone()
     }
 
     /// 没打包时不支持，返回 `None`。
@@ -97,7 +104,7 @@ impl Preferences {
     fn use_shortcut(&mut self) {
         let shortcut = &self.settings.shortcut;
         if let Err(error) = self.trigger.set_shortcut(Some(shortcut)) {
-            self.error = Some(cannot_use(shortcut, &error));
+            self.shortcut_error = Some(cannot_use(shortcut, &error));
         }
     }
 }
@@ -116,7 +123,7 @@ impl AppState {
     ///
     /// 之后一定要跟着 [`Self::set_shortcut`] 成功一次，或者 [`Self::stop_recording_shortcut`]。
     pub fn record_shortcut(&mut self) {
-        self.preferences.error = None;
+        self.preferences.shortcut_error = None;
         if let Err(error) = self.preferences.trigger.set_shortcut(None) {
             log::error!("旧的快捷键停不掉：{error:#}");
         }
@@ -124,7 +131,7 @@ impl AppState {
 
     /// 没录成，接着用原来的。
     pub fn stop_recording_shortcut(&mut self) {
-        self.preferences.error = None;
+        self.preferences.shortcut_error = None;
         self.preferences.use_shortcut();
     }
 
@@ -132,14 +139,14 @@ impl AppState {
     pub fn set_shortcut(&mut self, pressed: &Keystroke, cx: &mut Context<Self>) -> bool {
         let preferences = &mut self.preferences;
         let Some(shortcut) = as_shortcut(pressed) else {
-            preferences.error = Some("至少要两个修饰键".into());
+            preferences.shortcut_error = Some("至少要两个修饰键".into());
             return false;
         };
         if let Err(error) = preferences.trigger.set_shortcut(Some(&shortcut)) {
-            preferences.error = Some(cannot_use(&shortcut, &error));
+            preferences.shortcut_error = Some(cannot_use(&shortcut, &error));
             return false;
         }
-        preferences.error = None;
+        preferences.shortcut_error = None;
         preferences.settings.shortcut = shortcut;
         self.store.save_settings(self.preferences.settings());
         cx.emit(ShortcutChanged);
@@ -162,13 +169,13 @@ impl AppState {
     }
 
     pub fn set_launch_at_login(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.preferences.error = self
+        self.preferences.login_item_error = self
             .preferences
             .login_item
             .set_enabled(enabled)
             .inspect_err(|error| log::error!("开机启动没有改成：{error:#}"))
             .err()
-            .map(|error| format!("开机启动没有改成：{error}").into());
+            .map(|error| format!("没有改成：{error}").into());
         cx.notify();
     }
 }

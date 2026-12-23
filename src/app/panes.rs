@@ -25,27 +25,44 @@ impl PaneKind {
     }
 }
 
+type Filter<T> = Box<dyn Fn(&T) -> bool>;
+
 /// 可以选中条目的列表，剪贴板和文件栏共用。
+///
+/// 对外说的「第几条」都是在 `items` 里的位置，和筛没筛无关。
 pub struct ListPane<T> {
     items: Vec<T>,
     selected: BTreeSet<usize>,
     /// 方向键从这里移动，`⇧` 点击从这里开始连选。
     cursor: Option<usize>,
+    /// 搜索条件，`None` 是全部显示。
+    filter: Option<Filter<T>>,
+    /// 界面上显示的那些，第几个显示的是第几条。
+    visible: Vec<usize>,
     scroll: ScrollHandle,
 }
 
 impl<T: Clone + PartialEq> ListPane<T> {
     fn new(items: Vec<T>) -> Self {
         Self {
+            visible: (0..items.len()).collect(),
             items,
             selected: BTreeSet::new(),
             cursor: None,
+            filter: None,
             scroll: ScrollHandle::new(),
         }
     }
 
     pub fn items(&self) -> &[T] {
         &self.items
+    }
+
+    /// 要显示的条目，带上是第几条。
+    pub fn visible(&self) -> impl Iterator<Item = (usize, &T)> {
+        self.visible
+            .iter()
+            .map(|index| (*index, &self.items[*index]))
     }
 
     pub fn is_selected(&self, index: usize) -> bool {
@@ -69,8 +86,43 @@ impl<T: Clone + PartialEq> ListPane<T> {
         if index < self.items.len() {
             self.selected = BTreeSet::from([index]);
             self.cursor = Some(index);
-            self.scroll.scroll_to_item(index);
+            if let Some(position) = self.position(index) {
+                self.scroll.scroll_to_item(position);
+            }
         }
+    }
+
+    /// 第 `index` 条显示在第几个。
+    fn position(&self, index: usize) -> Option<usize> {
+        self.visible.iter().position(|visible| *visible == index)
+    }
+
+    /// 只显示符合的，并选中第一条。
+    fn show_only(&mut self, filter: Filter<T>) {
+        self.filter = Some(filter);
+        self.update_visible();
+        self.selected.clear();
+        self.cursor = None;
+        if let Some(first) = self.visible.first() {
+            self.select(*first);
+        }
+    }
+
+    /// 不筛了，选中的那条仍然看得见。
+    fn show_all(&mut self) {
+        if self.filter.take().is_some() {
+            self.update_visible();
+            if let Some(cursor) = self.cursor {
+                self.select(cursor);
+            }
+        }
+    }
+
+    fn update_visible(&mut self) {
+        let shown = |item: &T| self.filter.as_ref().is_none_or(|filter| filter(item));
+        self.visible = (0..self.items.len())
+            .filter(|index| shown(&self.items[*index]))
+            .collect();
     }
 
     /// 选中所有符合条件的，一个都没有就保持原样。
@@ -106,6 +158,7 @@ impl<T: Clone + PartialEq> ListPane<T> {
         let moved = |index: &usize| self.items.iter().position(|item| *item == old[*index]);
         self.selected = self.selected.iter().filter_map(moved).collect();
         self.cursor = self.cursor.as_ref().and_then(moved);
+        self.update_visible();
     }
 
     /// 放到最前面，已经有的就移上来；超过 `limit` 的从末尾去掉并返回。
@@ -133,18 +186,56 @@ impl<T: Clone + PartialEq> ListPane<T> {
             let mut items = self.items.clone();
             items.retain(|item| !removed.contains(item));
             self.set_items(items);
-            self.select(first.min(self.items.len().saturating_sub(1)));
+            let next = self.visible.iter().find(|index| **index >= first);
+            if let Some(next) = next.or(self.visible.last()) {
+                self.select(*next);
+            }
         }
         removed
     }
 
     fn select_next(&mut self) {
-        let last = self.items.len().saturating_sub(1);
-        self.select(self.cursor.map_or(0, |index| (index + 1).min(last)));
+        self.move_cursor(|position, last| (position + 1).min(last));
     }
 
     fn select_previous(&mut self) {
-        self.select(self.cursor.map_or(0, |index| index.saturating_sub(1)));
+        self.move_cursor(|position, _| position.saturating_sub(1));
+    }
+
+    /// 移到下一行的同一列。下一行没那么长，就移到最后一个。
+    fn select_below(&mut self) {
+        let columns = self.columns();
+        self.move_cursor(|position, last| {
+            let on_last_row = position / columns == last / columns;
+            if on_last_row {
+                position
+            } else {
+                (position + columns).min(last)
+            }
+        });
+    }
+
+    fn select_above(&mut self) {
+        let columns = self.columns();
+        self.move_cursor(|position, _| position.checked_sub(columns).unwrap_or(position));
+    }
+
+    /// `target` 从现在是第几个、最后是第几个，算出要去第几个。还没有选中的就选第一个。
+    fn move_cursor(&mut self, target: impl Fn(usize, usize) -> usize) {
+        let Some(last) = self.visible.len().checked_sub(1) else {
+            return;
+        };
+        let position = self.cursor.and_then(|cursor| self.position(cursor));
+        let position = position.map_or(0, |position| target(position, last));
+        self.select(self.visible[position]);
+    }
+
+    /// 一行放几个，从上一帧的排版结果里数，不用再算一遍宽度。普通列表就是 1。
+    fn columns(&self) -> usize {
+        let top = |position| Some(self.scroll.bounds_for_item(position)?.top());
+        let first = top(0);
+        let same_row = |position: &usize| first.is_some() && top(*position) == first;
+        1 + (1..self.visible.len()).take_while(same_row).count()
     }
 }
 
@@ -193,19 +284,42 @@ impl Panes {
         self.focused = self.focused.offset(PaneKind::ALL.len() - 1);
     }
 
-    pub fn select_next(&mut self) {
+    pub fn select_down(&mut self) {
         match self.focused {
             PaneKind::Clipboard => self.clipboard.select_next(),
-            PaneKind::Files => self.files.select_next(),
+            PaneKind::Files => self.files.select_below(),
             PaneKind::Notes => {}
         }
     }
 
-    pub fn select_previous(&mut self) {
+    pub fn select_up(&mut self) {
         match self.focused {
             PaneKind::Clipboard => self.clipboard.select_previous(),
-            PaneKind::Files => self.files.select_previous(),
+            PaneKind::Files => self.files.select_above(),
             PaneKind::Notes => {}
+        }
+    }
+
+    pub fn select_right(&mut self) {
+        if self.focused == PaneKind::Files {
+            self.files.select_next();
+        }
+    }
+
+    pub fn select_left(&mut self) {
+        if self.focused == PaneKind::Files {
+            self.files.select_previous();
+        }
+    }
+
+    /// 只显示含有这段文字的历史，不分大小写。空的就是不搜了。
+    pub fn search_clipboard(&mut self, query: &str) {
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            self.clipboard.show_all();
+        } else {
+            self.clipboard
+                .show_only(Box::new(move |entry| entry.matches(&query)));
         }
     }
 }

@@ -1,19 +1,21 @@
 //! 文件暂存：读目录、拖入、移到废纸篓。
 
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use gpui::{Context, Image, SharedString};
 
-use super::{AppState, PaneKind};
+use super::{AppState, PaneKind, icons::Icons};
 use crate::{
     platform::FileOps,
     store::{Shelf, ShelfFile},
 };
 
+/// 文件图标在界面上的边长。
+pub const FILE_ICON: f32 = 44.;
+
 pub struct Files {
     ops: Arc<dyn FileOps>,
-    /// 取图标要几毫秒，取过的留着。取不到的记 `None`，不反复试。
-    icons: HashMap<PathBuf, Option<Arc<Image>>>,
+    icons: Icons,
     copying: usize,
     error: Option<SharedString>,
 }
@@ -21,18 +23,18 @@ pub struct Files {
 impl Files {
     pub fn new(ops: Arc<dyn FileOps>) -> Self {
         Self {
+            icons: Icons::new(ops.clone(), FILE_ICON),
             ops,
-            icons: HashMap::new(),
             copying: 0,
             error: None,
         }
     }
 
     pub fn icon(&self, file: &ShelfFile) -> Option<Arc<Image>> {
-        self.icons.get(&file.path).cloned().flatten()
+        self.icons.get(&file.path)
     }
 
-    /// 列表顶上要告诉用户的事：没做成，或者还没做完。
+    /// 栏底部要告诉用户的事：没做成，或者还没做完。
     pub fn notice(&self) -> Option<SharedString> {
         let copying = (self.copying > 0).then(|| "正在复制…".into());
         self.error.clone().or(copying)
@@ -45,49 +47,11 @@ impl AppState {
     }
 
     pub fn refresh_files(&mut self, cx: &mut Context<Self>) {
-        self.panes.files.set_items(self.shelf().list());
-        self.load_icons(cx);
+        let files = self.shelf().list();
+        let paths = files.iter().map(|file| file.path.clone()).collect();
+        self.panes.files.set_items(files);
+        self.load_icons(|this| &mut this.files.icons, paths, cx);
         cx.notify();
-    }
-
-    fn load_icons(&mut self, cx: &mut Context<Self>) {
-        let files = self.panes.files.items();
-        let icons = &mut self.files.icons;
-        icons.retain(|path, _| files.iter().any(|file| file.path == *path));
-        let missing: Vec<_> = files
-            .iter()
-            .map(|file| file.path.clone())
-            .filter(|path| !icons.contains_key(path))
-            .collect();
-        if missing.is_empty() {
-            return;
-        }
-        // 先占住，加载期间再刷新就不会重复取。
-        icons.extend(missing.iter().map(|path| (path.clone(), None)));
-        let ops = self.files.ops.clone();
-        let loading = cx.background_executor().spawn(async move {
-            missing
-                .into_iter()
-                .map(|path| {
-                    let icon = ops.icon(&path).map(Arc::new);
-                    (path, icon)
-                })
-                .collect::<Vec<_>>()
-        });
-        cx.spawn(async move |this, cx| {
-            let loaded = loading.await;
-            this.update(cx, |this, cx| {
-                for (path, icon) in loaded {
-                    // 加载期间文件可能已经移走了。
-                    if let Some(slot) = this.files.icons.get_mut(&path) {
-                        *slot = icon;
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// 复制进暂存区，完成后选中。
@@ -147,6 +111,10 @@ impl AppState {
         for file in self.panes.files.selected_items() {
             cx.open_with_system(&file.path);
         }
+    }
+
+    pub fn open_shelf(&self, cx: &mut Context<Self>) {
+        cx.open_with_system(self.shelf().dir());
     }
 
     pub fn reveal_selected_file(&self, cx: &mut Context<Self>) {

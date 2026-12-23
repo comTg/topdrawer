@@ -9,6 +9,8 @@ publish = false
 anyhow = "1"
 env_logger = { version = "0.11", default-features = false, features = ["humantime"] }
 futures = "0.3"
+# 按本地时区写复制时间。env_logger 和 gpui-component 已经在用同一个版本。
+jiff = "1"
 # 两个 crate 必须同版本，一起升级；升级后重新核对 docs/plan.md 第二节的表。
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders"] }

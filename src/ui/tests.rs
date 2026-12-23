@@ -13,8 +13,9 @@ use std::{
 };
 
 use gpui::{
-    AppContext, BackgroundExecutor, ClipboardItem, Entity, HeadlessAppContext, Image, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualTestContext, WindowAppearance, point, px, size,
+    AppContext, BackgroundExecutor, ClipboardItem, Entity, HeadlessAppContext, Image, Pixels,
+    Point, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, WindowAppearance, point,
+    px, size,
 };
 use tempfile::TempDir;
 
@@ -24,7 +25,7 @@ use super::{
     settings::{HEIGHT, SettingsView, WIDTH},
 };
 use crate::{
-    app::{AppState, ClipEntry, PaneKind, SLIDE, watch_clipboard},
+    app::{AppState, ClipContent, ClipEntry, PaneKind, SLIDE, watch_clipboard},
     platform::{ClipboardWatcher, FileOps, MacFileOps},
     store::Store,
 };
@@ -51,8 +52,8 @@ impl FileOps for TestFileOps {
         )?)
     }
 
-    fn icon(&self, path: &Path) -> Option<Image> {
-        MacFileOps.icon(path)
+    fn icon(&self, path: &Path, points: f32) -> Option<Image> {
+        MacFileOps.icon(path, points)
     }
 }
 
@@ -120,9 +121,9 @@ fn open_state(cx: &mut TestAppContext) -> (TempDir, Entity<AppState>) {
 fn texts(state: &Entity<AppState>, cx: &TestAppContext) -> Vec<String> {
     state.read_with(cx, |state, _| {
         let items = state.panes.clipboard.items();
-        let text = |entry: &ClipEntry| match entry {
-            ClipEntry::Text { text } => text.to_string(),
-            ClipEntry::Image { file } => file.clone(),
+        let text = |entry: &ClipEntry| match &entry.content {
+            ClipContent::Text { text } => text.to_string(),
+            ClipContent::Image { file } => file.clone(),
         };
         items.iter().map(text).collect()
     })
@@ -143,6 +144,13 @@ fn open_view(state: &Entity<AppState>, cx: &mut TestAppContext) -> VisualTestCon
     let cx = VisualTestContext::from_window(window.into(), cx);
     cx.run_until_parked();
     cx
+}
+
+/// 名字见各处的 `debug_selector`。
+fn item_center(window: &mut VisualTestContext, name: &str) -> Point<Pixels> {
+    // GPUI 只收静态字符串，测试里漏掉几十个字节没关系。
+    let bounds = window.debug_bounds(String::from(name).leak());
+    bounds.unwrap_or_else(|| panic!("没有画出 {name}")).center()
 }
 
 #[gpui::test]
@@ -183,12 +191,11 @@ fn tab_moves_focus_and_arrows_move_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn clicking_a_row_selects_it_and_focuses_its_column(cx: &mut TestAppContext) {
+fn clicking_a_file_selects_it_and_focuses_its_column(cx: &mut TestAppContext) {
     let (_dir, state) = open_state(cx);
     let mut cx = open_view(&state, cx);
-    let files = cx.debug_bounds("Files").unwrap();
-    // 第二行：上边距 8，行高 28。
-    cx.simulate_click(files.origin + point(px(40.), px(50.)), Default::default());
+    let second = item_center(&mut cx, "file-1");
+    cx.simulate_click(second, Default::default());
     state.read_with(&cx, |state, _| {
         assert_eq!(state.panes.focused(), PaneKind::Files);
         assert_eq!(state.panes.files.cursor(), Some(1));
@@ -253,6 +260,7 @@ fn losing_focus_closes_the_panel(cx: &mut TestAppContext) {
 struct FakeWatcher {
     changed: Rc<Cell<bool>>,
     private: Rc<Cell<bool>>,
+    source: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl FakeWatcher {
@@ -274,6 +282,10 @@ impl ClipboardWatcher for FakeWatcher {
 
     fn is_private(&self) -> bool {
         self.private.get()
+    }
+
+    fn source(&self) -> Option<PathBuf> {
+        self.source.borrow().clone()
     }
 }
 
@@ -360,12 +372,151 @@ fn enter_copies_the_selection_back_and_closes_the_panel(cx: &mut TestAppContext)
 fn clicking_a_history_row_copies_it(cx: &mut TestAppContext) {
     let (_dir, state) = open_state(cx);
     let mut window = open_view(&state, cx);
-    let column = window.debug_bounds("Clipboard").unwrap();
-    window.simulate_click(column.origin + point(px(40.), px(50.)), Default::default());
+    let second = item_center(&mut window, "clip-1");
+    window.simulate_click(second, Default::default());
     assert_eq!(
         cx.read_from_clipboard(),
         Some(ClipboardItem::new_string("第 1 条".into()))
     );
+}
+
+#[gpui::test]
+fn copies_remember_where_and_when(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, watcher) = watched_state(&dir, cx);
+    let from = |app: &str| *watcher.source.borrow_mut() = Some(app.into());
+    let started = jiff::Timestamp::now().as_second();
+    from("/Applications/A.app");
+    watcher.copy_text("a", cx);
+    from("/Applications/B.app");
+    watcher.copy_text("b", cx);
+    // 又复制了一次 a，这次是从 B 里。
+    watcher.copy_text("a", cx);
+    assert_eq!(texts(&state, cx), ["a", "b"]);
+
+    // 从历史里点 b，来源不变。这时最前面的是用户正要粘贴的应用。
+    from("/Applications/C.app");
+    state.update(cx, |state, cx| state.copy_clip(1, cx));
+    watcher.changed.set(true);
+    wait(cx);
+
+    quit(state, cx);
+    let (state, _) = watched_state(&dir, cx);
+    assert_eq!(texts(&state, cx), ["b", "a"]);
+    state.read_with(cx, |state, _| {
+        for entry in state.panes.clipboard.items() {
+            assert_eq!(entry.app.as_deref(), Some("/Applications/B.app".as_ref()));
+            assert!(entry.copied_at.unwrap() >= started);
+        }
+    });
+}
+
+/// 当前显示的历史。
+fn shown(state: &Entity<AppState>, cx: &TestAppContext) -> Vec<String> {
+    let all = texts(state, cx);
+    state.read_with(cx, |state, _| {
+        let visible = state.panes.clipboard.visible();
+        visible.map(|(index, _)| all[index].clone()).collect()
+    })
+}
+
+#[gpui::test]
+fn searching_filters_history_and_enter_copies_the_match(cx: &mut TestAppContext) {
+    let (_dir, state) = open_state(cx);
+    let mut window = open_view(&state, cx);
+    window.simulate_keystrokes("cmd-f");
+    assert_eq!(shown(&state, cx).len(), 20, "还没输入时全部显示");
+    window.simulate_input("1");
+    let matches = ["第 1 条", "第 10 条", "第 11 条"];
+    assert_eq!(shown(&state, cx)[..3], matches);
+    assert_eq!(shown(&state, cx).len(), 11);
+
+    // 第一条已经自动选中，往下两次是第三条。
+    window.simulate_keystrokes("down down enter");
+    assert_eq!(
+        cx.read_from_clipboard(),
+        Some(ClipboardItem::new_string("第 11 条".into()))
+    );
+    wait(cx);
+    assert!(cx.windows().is_empty());
+
+    show_panel(&state, cx);
+    open_view(&state, cx);
+    assert_eq!(shown(&state, cx).len(), 20, "搜索不带到下次");
+}
+
+#[gpui::test]
+fn escape_leaves_the_search_before_closing_the_panel(cx: &mut TestAppContext) {
+    let (_dir, state) = open_state(cx);
+    // 从笔记里也能直接开始搜。
+    let mut window = open_notes(&state, cx);
+    window.simulate_keystrokes("cmd-f");
+    window.simulate_input("19");
+    assert_eq!(shown(&state, cx), ["第 19 条"]);
+    assert_eq!(notes_text(&state, cx), "");
+
+    window.simulate_keystrokes("escape");
+    assert_eq!(shown(&state, cx).len(), 20);
+    state.read_with(cx, |state, _| {
+        assert_eq!(state.panes.clipboard.cursor(), Some(19), "选中的还在");
+        assert!(!state.panel().is_closed());
+    });
+    // 焦点回到列表，按键照常。
+    window.simulate_keystrokes("up escape");
+    state.read_with(cx, |state, _| {
+        assert_eq!(state.panes.clipboard.cursor(), Some(18));
+    });
+    wait(cx);
+    assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn search_buttons_and_tab_keep_the_search_usable(cx: &mut TestAppContext) {
+    let (_dir, state) = open_state(cx);
+    let mut window = open_view(&state, cx);
+    let search = item_center(&mut window, "search");
+    window.simulate_click(search, Default::default());
+    window.simulate_input("1");
+    window.simulate_keystrokes("tab shift-tab");
+    window.simulate_input("2");
+    assert_eq!(shown(&state, cx), ["第 12 条"], "切回来接着输入");
+
+    let close = item_center(&mut window, "close-search");
+    window.simulate_click(close, Default::default());
+    assert_eq!(shown(&state, cx).len(), 20);
+}
+
+#[gpui::test]
+fn deleting_while_searching_moves_to_the_next_match(cx: &mut TestAppContext) {
+    let (_dir, state) = open_state(cx);
+    state.update(cx, |state, cx| {
+        state.panes.search_clipboard("1");
+        state.delete_selection(cx);
+        assert_eq!(state.panes.clipboard.cursor(), Some(9), "第 10 条");
+    });
+    assert_eq!(shown(&state, cx)[..2], ["第 10 条", "第 11 条"]);
+    state.update(cx, |state, cx| {
+        state.panes.search_clipboard("19");
+        state.delete_selection(cx);
+        assert_eq!(state.panes.clipboard.cursor(), None);
+        assert_eq!(state.panes.clipboard.items().len(), 18);
+    });
+}
+
+#[gpui::test]
+fn the_gear_closes_the_panel_and_opens_settings(cx: &mut TestAppContext) {
+    let (_dir, state) = open_state(cx);
+    let mut window = open_view(&state, cx);
+    let gear = item_center(&mut window, "settings");
+    window.simulate_click(gear, Default::default());
+    wait(cx);
+    state.read_with(cx, |state, _| {
+        assert!(state.panel().is_closed());
+        assert_eq!(state.panes.focused(), PaneKind::Clipboard, "不该切到笔记");
+    });
+    let windows = cx.windows();
+    assert_eq!(windows.len(), 1);
+    assert!(windows[0].downcast::<SettingsView>().is_some());
 }
 
 #[gpui::test]
@@ -501,48 +652,22 @@ fn screenshot() {
     let output = concat!(env!("CARGO_MANIFEST_DIR"), "/target/screenshots");
     fs::create_dir_all(output).unwrap();
 
-    let dir = tempfile::tempdir().unwrap();
+    let filled = tempfile::tempdir().unwrap();
     let executor = cx.background_executor().clone();
-    let store = Store::open(dir.path(), &executor).unwrap();
-    let picture = |width, height| {
-        let file = store
-            .blobs()
-            .add(&crate::store::png(width, height))
-            .unwrap();
-        ClipEntry::Image { file }
-    };
-    store.save_history(&[
-        ClipEntry::text("cargo clippy --all-targets -- -D warnings"),
-        ClipEntry::text("https://docs.rs/gpui/0.3.0"),
-        picture(2560, 1440),
-        ClipEntry::text(
-            "会议改到周四下午三点，地点不变，记得带上上次的测试数据和那份还没签字的确认单，另外提醒大家提前十分钟到",
-        ),
-        picture(32, 32),
-        ClipEntry::text("fn main() {\n    println!(\"多行压成一行\");\n}"),
-        ClipEntry::text("#1E1E1E"),
-    ]);
-    store.save_notes("买牛奶\n\n周四前：\n- 回复合同邮件\n- 把测试数据整理成表格\n- 给显示器换一根线，要能支持 144Hz 的，上次买的那根不行，长度至少两米，不然绕不到桌子后面");
-    store.flush();
-    let files = dir.path().join("files");
-    fs::create_dir(files.join("素材")).unwrap();
-    for name in [
-        "notes.txt",
-        "Screenshot 2026-12-22.png",
-        "合同.pdf",
-        "报价单.xlsx",
-    ] {
-        fs::write(files.join(name), "").unwrap();
-    }
+    fill_for_screenshot(filled.path(), &executor);
+    let empty = tempfile::tempdir().unwrap();
 
-    drop(store);
-
-    for (name, appearance, focused) in [
-        ("dark", WindowAppearance::Dark, PaneKind::Clipboard),
-        ("light", WindowAppearance::Light, PaneKind::Clipboard),
-        ("dark-files", WindowAppearance::Dark, PaneKind::Files),
-        ("dark-notes", WindowAppearance::Dark, PaneKind::Notes),
-        ("light-notes", WindowAppearance::Light, PaneKind::Notes),
+    use PaneKind::{Clipboard, Files, Notes};
+    use WindowAppearance::{Dark, Light};
+    for (name, dir, width, appearance, focused, query) in [
+        ("light", &filled, 2048., Light, Clipboard, ""),
+        ("dark", &filled, 2048., Dark, Clipboard, ""),
+        ("light-files", &filled, 1440., Light, Files, ""),
+        ("dark-files", &filled, 1440., Dark, Files, ""),
+        ("light-search", &filled, 1440., Light, Clipboard, "测试"),
+        ("dark-notes", &filled, 1440., Dark, Notes, ""),
+        ("light-empty", &empty, 1440., Light, Clipboard, ""),
+        ("dark-empty", &empty, 1440., Dark, Clipboard, ""),
     ] {
         let state = load_state(dir.path(), &executor, &mut cx);
         show_panel(&state, &mut cx);
@@ -550,20 +675,27 @@ fn screenshot() {
             state.panes.focus(focused);
             state.panes.clipboard.select(1);
             state.panes.files.select(1);
-            state.panes.files.toggle(4);
-            state.panes.notes.selection = 0..9;
+            state.panes.files.toggle(3);
         });
         cx.update(|cx| super::init(&state, cx));
         let window = cx
-            .open_window(size(px(2048.), px(PANEL_HEIGHT)), |window, cx| {
+            .open_window(size(px(width), px(PANEL_HEIGHT)), |window, cx| {
                 cx.new(|cx| PanelView::new(state, Instant::now(), window, cx))
             })
             .unwrap();
         // 窗口刚打开时会按系统外观设一次主题，等它设完再换。
         cx.run_until_parked();
-        cx.update(|cx| window.update(cx, |view, _, cx| view.set_appearance(appearance, cx)))
-            .unwrap();
-        // 第一次截图触发缩略图加载，加载完再截一次。
+        cx.update_window(window.into(), |_, window, cx| {
+            let view = window.root::<PanelView>().unwrap().unwrap();
+            view.update(cx, |view, cx| {
+                view.set_appearance(appearance, cx);
+                if !query.is_empty() {
+                    view.search_for(query, window, cx);
+                }
+            });
+        })
+        .unwrap();
+        // 第一次截图触发图片加载，加载完再截一次。
         for _ in 0..2 {
             cx.run_until_parked();
             let image = cx.capture_screenshot(window.into()).unwrap();
@@ -573,6 +705,59 @@ fn screenshot() {
         cx.update_window(window.into(), |_, window, _| window.remove_window())
             .unwrap();
         cx.run_until_parked();
+    }
+}
+
+fn fill_for_screenshot(dir: &Path, executor: &BackgroundExecutor) {
+    let store = Store::open(dir, executor).unwrap();
+    let picture = |width, height| {
+        let picture = crate::store::png(width, height);
+        ClipEntry::image(store.blobs().add(&picture).unwrap())
+    };
+    let now = jiff::Timestamp::now().as_second();
+    let copied = |entry: ClipEntry, app: &str, minutes_ago: i64| ClipEntry {
+        app: Some(format!("/System/Applications/{app}.app").into()),
+        copied_at: Some(now - minutes_ago * 60),
+        ..entry
+    };
+    store.save_history(&[
+        copied(
+            ClipEntry::text("cargo clippy --all-targets -- -D warnings"),
+            "Utilities/Terminal",
+            0,
+        ),
+        copied(ClipEntry::text("https://docs.rs/gpui/0.3.0"), "Mail", 2),
+        copied(picture(2560, 1440), "Preview", 25),
+        copied(
+            ClipEntry::text(
+                "会议改到周四下午三点，地点不变，记得带上上次的测试数据和那份还没签字的确认单，另外提醒大家提前十分钟到，会议室在三楼最里面那间，门口贴了名字，找不到就给我打电话",
+            ),
+            "Mail",
+            41,
+        ),
+        copied(picture(32, 32), "Preview", 24 * 60),
+        copied(
+            ClipEntry::text("fn main() {\n    println!(\"多行压成一行\");\n}"),
+            "TextEdit",
+            3 * 24 * 60,
+        ),
+        // 以前的版本存的，没有来源和时间。
+        ClipEntry::text("#1E1E1E"),
+    ]);
+    store.save_notes("买牛奶\n\n周四前：\n- 回复合同邮件\n- 把测试数据整理成表格\n- 给显示器换一根线，要能支持 144Hz 的，上次买的那根不行，长度至少两米，不然绕不到桌子后面");
+    store.flush();
+    let files = dir.join("files");
+    fs::create_dir(files.join("素材")).unwrap();
+    for name in [
+        "notes.txt",
+        "Screenshot 2026-12-22 at 10.15.32.png",
+        "合同.pdf",
+        "关于明年第一季度，产品路线图（讨论稿，不要外传）最终版.docx",
+        "报价单.xlsx",
+        "logo-final.svg",
+        "会议录音 12-21.m4a",
+    ] {
+        fs::write(files.join(name), "").unwrap();
     }
 }
 

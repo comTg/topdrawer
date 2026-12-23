@@ -78,9 +78,10 @@ impl Store {
 
     pub fn load_history(&self) -> Vec<ClipEntry> {
         let mut entries: Vec<ClipEntry> = load_json(self.history.path()).unwrap_or_default();
-        entries.retain(|entry| match entry {
-            ClipEntry::Text { .. } => true,
-            ClipEntry::Image { file } => self.blobs.contains(file),
+        entries.retain(|entry| {
+            entry
+                .image_file()
+                .is_none_or(|file| self.blobs.contains(file))
         });
         self.blobs.retain(&entries);
         entries

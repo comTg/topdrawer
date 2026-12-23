@@ -20,6 +20,7 @@
 | `⌃⌥D` | 打开或收起，可以在设置里改 |
 | 拖着文件移到屏幕顶端 | 打开，松手就存进来 |
 | `Tab` | 在三栏之间切换 |
+| `⌘F` | 搜索剪贴板历史，回车复制选中的那条 |
 | 点剪贴板里的一条 | 复制它并收起面板，直接 `⌘V` |
 | 选中后按 `⌫` | 删掉历史，或把文件移到废纸篓 |
 
@@ -45,4 +46,4 @@ scripts/bundle.sh   # 打成 target/bundle/topdrawer.app
 
 ## 许可证
 
-[MIT](LICENSE)
+[MIT](LICENSE)。界面图标来自 [Lucide](https://lucide.dev)，许可证见 [assets/icons/LICENSE](assets/icons/LICENSE)。

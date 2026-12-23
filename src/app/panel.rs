@@ -134,6 +134,12 @@ impl PanelState {
         self.slide.position(now)
     }
 
+    /// 完全展开，而且停稳了。
+    pub fn is_settled(&self, now: Instant) -> bool {
+        // 不看现在的位置：半路折返的话，浮点数加出来不一定正好是 1。
+        self.slide.to == 1. && !self.is_sliding(now)
+    }
+
     pub fn is_sliding(&self, now: Instant) -> bool {
         self.slide.is_moving(now)
     }
@@ -201,6 +207,32 @@ mod tests {
         assert!(panel.is_sliding(shown));
         assert_eq!(panel.visible_fraction(shown + SLIDE), 1.);
         assert!(!panel.is_sliding(shown + SLIDE));
+    }
+
+    #[test]
+    fn settles_only_when_fully_open_and_still() {
+        let start = Instant::now();
+        let mut panel = PanelState::new();
+        panel.toggle(start);
+        assert!(!panel.is_settled(start), "窗口还没出来");
+        panel.window_shown(start);
+        assert!(!panel.is_settled(start));
+        let open = start + SLIDE;
+        assert!(panel.is_settled(open));
+
+        panel.dismiss(open);
+        assert!(!panel.is_settled(open));
+        assert!(!panel.is_settled(open + SLIDE), "已经收起");
+
+        // 在各种位置折返，最后都要算停稳。
+        for step in 1..50 {
+            let mut panel = open_panel(start);
+            panel.dismiss(open);
+            let turned = open + SLIDE * step / 50;
+            panel.open(turned);
+            assert!(!panel.is_settled(turned));
+            assert!(panel.is_settled(turned + SLIDE), "{step}");
+        }
     }
 
     #[test]

@@ -27,10 +27,9 @@ fn notice(state: &Entity<AppState>, cx: &TestAppContext) -> Option<String> {
     })
 }
 
-/// 文件栏第 `row` 行的中间。
-fn file_row(window: &mut VisualTestContext, row: usize) -> Point<Pixels> {
-    let column = window.debug_bounds("Files").unwrap();
-    column.origin + point(px(60.), px(8. + 28. * (row as f32 + 0.5)))
+/// 第 `index` 个文件的中间。
+fn file_center(window: &mut VisualTestContext, index: usize) -> Point<Pixels> {
+    item_center(window, &format!("file-{index}"))
 }
 
 /// 模拟访达把文件拖到面板的 `position` 上松手。
@@ -44,9 +43,9 @@ fn drop_files(window: &mut VisualTestContext, paths: &[PathBuf], position: Point
     window.run_until_parked();
 }
 
-/// 从第 `row` 行按下鼠标并拖开一段。
-fn start_drag(window: &mut VisualTestContext, row: usize) -> Point<Pixels> {
-    let start = file_row(window, row);
+/// 从第 `index` 个文件按下鼠标并拖开一段。
+fn start_drag(window: &mut VisualTestContext, index: usize) -> Point<Pixels> {
+    let start = file_center(window, index);
     let end = start + point(px(30.), px(0.));
     window.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
     window.simulate_mouse_move(end, MouseButton::Left, Modifiers::default());
@@ -91,7 +90,7 @@ fn dropped_files_are_copied_and_selected(cx: &mut TestAppContext) {
 fn failed_copy_tells_the_user(cx: &mut TestAppContext) {
     let (_dir, state) = open_state(cx);
     let mut window = open_view(&state, cx);
-    let position = file_row(&mut window, 0);
+    let position = file_center(&mut window, 0);
     drop_files(&mut window, &["/不存在/丢了.txt".into()], position);
     let notice = notice(&state, cx).unwrap();
     assert!(notice.starts_with("“丢了.txt”没有复制进来："), "{notice}");
@@ -108,8 +107,8 @@ fn backspace_moves_selected_files_to_the_trash(cx: &mut TestAppContext) {
         ["删不掉", "a.txt", "b.txt", "c.txt"]
     );
 
-    let first = file_row(&mut window, 0);
-    let third = file_row(&mut window, 2);
+    let first = file_center(&mut window, 0);
+    let third = file_center(&mut window, 2);
     window.simulate_click(first, Modifiers::default());
     window.simulate_click(third, Modifiers::shift());
     window.simulate_keystrokes("backspace");
@@ -126,7 +125,7 @@ fn backspace_moves_selected_files_to_the_trash(cx: &mut TestAppContext) {
 fn double_click_opens_the_file(cx: &mut TestAppContext) {
     let (dir, state) = open_state(cx);
     let mut window = open_view(&state, cx);
-    let position = file_row(&mut window, 1);
+    let position = file_center(&mut window, 1);
     let button = MouseButton::Left;
     for click_count in [1, 2] {
         assert_eq!(cx.opened_path(), None);
@@ -150,8 +149,8 @@ fn double_click_opens_the_file(cx: &mut TestAppContext) {
 fn dragging_a_selected_file_keeps_the_whole_selection(cx: &mut TestAppContext) {
     let (_dir, state) = open_state(cx);
     let mut window = open_view(&state, cx);
-    let first = file_row(&mut window, 0);
-    let third = file_row(&mut window, 2);
+    let first = file_center(&mut window, 0);
+    let third = file_center(&mut window, 2);
     window.simulate_click(first, Modifiers::default());
     window.simulate_click(third, Modifiers::command());
     assert_eq!(selected_files(&state, cx), ["a.txt", "c.txt"]);
@@ -164,8 +163,8 @@ fn dragging_a_selected_file_keeps_the_whole_selection(cx: &mut TestAppContext) {
 fn clicking_one_of_several_selected_files_selects_only_it(cx: &mut TestAppContext) {
     let (_dir, state) = open_state(cx);
     let mut window = open_view(&state, cx);
-    let first = file_row(&mut window, 0);
-    let third = file_row(&mut window, 2);
+    let first = file_center(&mut window, 0);
+    let third = file_center(&mut window, 2);
     window.simulate_click(first, Modifiers::default());
     window.simulate_click(third, Modifiers::shift());
     assert_eq!(selected_files(&state, cx).len(), 3);
@@ -202,4 +201,47 @@ fn dropping_back_onto_the_panel_keeps_it_open(cx: &mut TestAppContext) {
     window.deactivate_window();
     wait(cx);
     assert!(cx.windows().is_empty());
+}
+
+#[gpui::test]
+fn arrows_follow_the_grid(cx: &mut TestAppContext) {
+    let (dir, state) = open_state(cx);
+    for name in ["d", "e", "f", "g", "h"] {
+        fs::write(dir.path().join("files").join(name), "").unwrap();
+    }
+    state.update(cx, |state, cx| {
+        state.refresh_files(cx);
+        state.update_panes(cx, |panes| panes.focus(PaneKind::Files));
+    });
+    let mut window = open_view(&state, cx);
+    // 一栏 427 宽，放得下 3 个，一共 8 个：三行，最后一行 2 个。
+    window.simulate_resize(size(px(1280.), px(PANEL_HEIGHT)));
+    window.run_until_parked();
+    for (key, expected) in [
+        ("down", 0),
+        ("right", 1),
+        ("right", 2),
+        ("down", 5),
+        // 下一行没有第三个，落在最后一个上。
+        ("down", 7),
+        ("down", 7),
+        ("up", 4),
+        ("left", 3),
+        // 行首再往左，接着上一行的末尾。
+        ("left", 2),
+        ("up", 2),
+    ] {
+        window.simulate_keystrokes(key);
+        let cursor = state.read_with(&window, |state, _| state.panes.files.cursor());
+        assert_eq!(cursor, Some(expected), "{key}");
+    }
+}
+
+#[gpui::test]
+fn the_folder_button_opens_the_shelf(cx: &mut TestAppContext) {
+    let (dir, state) = open_state(cx);
+    let mut window = open_view(&state, cx);
+    let button = item_center(&mut window, "open-shelf");
+    window.simulate_click(button, Modifiers::default());
+    assert_eq!(cx.opened_path(), Some(dir.path().join("files")));
 }

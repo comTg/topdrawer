@@ -44,6 +44,10 @@ impl Shelf {
         })
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// 新放进来的在前面。
     pub fn list(&self) -> Vec<ShelfFile> {
         let entries = match fs::read_dir(&self.dir) {

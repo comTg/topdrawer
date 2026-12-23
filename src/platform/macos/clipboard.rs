@@ -1,5 +1,7 @@
-use objc2::rc::Retained;
-use objc2_app_kit::NSPasteboard;
+use std::path::PathBuf;
+
+use objc2::{MainThreadMarker, rc::Retained};
+use objc2_app_kit::{NSApplication, NSPasteboard, NSWorkspace};
 use objc2_foundation::{NSString, ns_string};
 
 use crate::platform::ClipboardWatcher;
@@ -36,6 +38,16 @@ impl ClipboardWatcher for MacClipboardWatcher {
         self.pasteboard
             .types()
             .is_some_and(|types| markers.iter().any(|marker| types.containsObject(marker)))
+    }
+
+    fn source(&self) -> Option<PathBuf> {
+        // 面板不激活本应用。在自己的笔记里复制时，最前面的仍然是别的应用，不能算在它头上。
+        let app = NSApplication::sharedApplication(MainThreadMarker::new()?);
+        if app.keyWindow().is_some() {
+            return None;
+        }
+        let front = NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        Some(front.bundleURL()?.path()?.to_string().into())
     }
 }
 

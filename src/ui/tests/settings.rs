@@ -87,7 +87,8 @@ impl Fixture {
 
     fn error(&self) -> Option<String> {
         self.state.read_with(&self.window, |state, _| {
-            state.preferences().error().map(|error| error.to_string())
+            let error = state.preferences().shortcut_error();
+            error.map(|error| error.to_string())
         })
     }
 

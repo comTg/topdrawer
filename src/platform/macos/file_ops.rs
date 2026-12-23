@@ -10,9 +10,6 @@ use objc2_foundation::{
 
 use crate::platform::FileOps;
 
-/// 图标在界面上的边长是 18pt，按 2 倍屏取。
-const ICON_PIXELS: f64 = 36.;
-
 pub struct MacFileOps;
 
 impl FileOps for MacFileOps {
@@ -31,9 +28,15 @@ impl FileOps for MacFileOps {
             .map_err(describe)
     }
 
-    fn icon(&self, path: &Path) -> Option<Image> {
+    fn icon(&self, path: &Path, points: f32) -> Option<Image> {
+        // 不存在的路径，系统会给一个白纸图标。
+        if !path.exists() {
+            return None;
+        }
+        // 按 2 倍屏取。
+        let pixels = f64::from(points * 2.);
         let icon = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(path.to_str()?));
-        let mut rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(ICON_PIXELS, ICON_PIXELS));
+        let mut rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(pixels, pixels));
         // SAFETY: `rect` 在调用期间有效；没有传 hints，不存在类型不符。
         let picture = unsafe { icon.CGImageForProposedRect_context_hints(&mut rect, None, None) }?;
         let bitmap = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &picture);
@@ -64,8 +67,20 @@ mod tests {
     #[test]
     fn icons_are_small_pngs() {
         let dir = tempfile::tempdir().unwrap();
-        let icon = MacFileOps.icon(dir.path()).expect("文件夹应该有图标");
-        let picture = image::load_from_memory(&icon.bytes).unwrap();
-        assert!((32..=128).contains(&picture.width()), "{}", picture.width());
+        for points in [16., 44.] {
+            let icon = MacFileOps.icon(dir.path(), points).unwrap();
+            let picture = image::load_from_memory(&icon.bytes).unwrap();
+            let pixels = points as u32 * 2;
+            assert!(
+                (pixels..=pixels * 3).contains(&picture.width()),
+                "{points}pt 取到 {} 像素",
+                picture.width()
+            );
+        }
+    }
+
+    #[test]
+    fn missing_files_have_no_icon() {
+        assert!(MacFileOps.icon(Path::new("/不存在.app"), 16.).is_none());
     }
 }

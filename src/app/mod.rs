@@ -2,16 +2,18 @@
 
 mod clipboard;
 mod files;
+mod icons;
 mod panel;
 mod panes;
 mod settings;
 
 use std::{sync::Arc, time::Instant};
 
-use gpui::{ClipboardItem, Context, EventEmitter, SharedString, Task};
+use gpui::{ClipboardItem, Context, EventEmitter, Image, SharedString, Task};
 
-pub use clipboard::{ClipEntry, watch as watch_clipboard};
-pub use files::Files;
+pub use clipboard::{ClipContent, ClipEntry, watch as watch_clipboard};
+pub use files::{FILE_ICON, Files};
+use icons::Icons;
 pub use panel::SLIDE;
 use panel::{Effect, PanelState};
 pub use panes::{ListPane, PaneKind, Panes};
@@ -21,6 +23,9 @@ use crate::{
     platform::{FileOps, LoginItem, Trigger},
     store::{Blobs, Store},
 };
+
+/// 来源应用的图标在界面上的边长。
+pub const APP_ICON: f32 = 16.;
 
 /// 请求打开面板窗口。
 pub struct OpenPanel {
@@ -34,6 +39,7 @@ pub struct AppState {
     panel: PanelState,
     closing: Option<Task<()>>,
     files: Files,
+    app_icons: Icons,
     preferences: Preferences,
     store: Store,
 }
@@ -61,6 +67,7 @@ impl AppState {
             ),
             panel: PanelState::new(),
             closing: None,
+            app_icons: Icons::new(ops.clone(), APP_ICON),
             files: Files::new(ops),
             preferences: Preferences::new(store.load_settings(), trigger, login_item),
             store,
@@ -69,6 +76,19 @@ impl AppState {
 
     pub fn files(&self) -> &Files {
         &self.files
+    }
+
+    /// 来源应用的图标。没记来源，或者应用已经删了，就没有。
+    pub fn app_icon(&self, entry: &ClipEntry) -> Option<Arc<Image>> {
+        self.app_icons.get(entry.app.as_deref()?)
+    }
+
+    fn load_app_icons(&mut self, cx: &mut Context<Self>) {
+        let entries = self.panes.clipboard.items().iter();
+        let mut apps: Vec<_> = entries.filter_map(|entry| entry.app.clone()).collect();
+        apps.sort();
+        apps.dedup();
+        self.load_icons(|this| &mut this.app_icons, apps, cx);
     }
 
     pub fn blobs(&self) -> &Blobs {
@@ -97,6 +117,7 @@ impl AppState {
         let limit = self.preferences.settings().history_limit;
         let removed = self.panes.clipboard.promote(entry, limit);
         self.forget_clips(&removed, cx);
+        self.load_app_icons(cx);
     }
 
     /// 条目已经从列表里去掉了，把盘上的也清掉。
@@ -128,12 +149,12 @@ impl AppState {
 
     /// 把历史里的一条写回剪贴板，移到最前，并收起面板，回到原来的应用就能粘贴。
     pub fn copy_clip(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(entry) = self.panes.clipboard.items().get(index).cloned() else {
+        let Some(mut entry) = self.panes.clipboard.items().get(index).cloned() else {
             return;
         };
-        let item = match &entry {
-            ClipEntry::Text { text } => ClipboardItem::new_string(text.to_string()),
-            ClipEntry::Image { file } => match self.store.blobs().load(file) {
+        let item = match &entry.content {
+            ClipContent::Text { text } => ClipboardItem::new_string(text.to_string()),
+            ClipContent::Image { file } => match self.store.blobs().load(file) {
                 Ok(image) => ClipboardItem::new_image(&image),
                 Err(error) => {
                     log::error!("读不了图片 {file}：{error:#}");
@@ -142,6 +163,8 @@ impl AppState {
             },
         };
         cx.write_to_clipboard(item);
+        // 列表按时间排，移到最前面的就该是最新的时间。来源还是原来那个。
+        entry.copied_at = Some(clipboard::now());
         // 轮询随后会读到同一条内容，它已经在最前面，不会重复记。
         self.record(entry, cx);
         self.panes.clipboard.select(0);
@@ -179,8 +202,11 @@ impl AppState {
 
     fn show(&mut self, effect: Effect, requested_at: Instant, cx: &mut Context<Self>) {
         if effect == Effect::OpenWindow {
+            // 上次的搜索不带到这次来。
+            self.panes.search_clipboard("");
             self.refresh_files(cx);
             self.trim_history(cx);
+            self.load_app_icons(cx);
             cx.emit(OpenPanel { requested_at });
         }
         self.apply(effect, cx);

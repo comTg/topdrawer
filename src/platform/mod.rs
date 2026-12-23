@@ -2,7 +2,10 @@
 
 mod macos;
 
-use std::{path::Path, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use futures::channel::mpsc::UnboundedSender;
 use gpui::{DisplayId, Image, Keystroke, Window};
@@ -56,6 +59,8 @@ pub trait ClipboardWatcher {
     fn changed(&mut self) -> bool;
     /// 来源声明了「别保存这份内容」，密码管理器会这样做。
     fn is_private(&self) -> bool;
+    /// 刚才是在哪个应用里复制的，`.app` 的路径。系统不记这个，取的是现在最前面的应用。
+    fn source(&self) -> Option<PathBuf>;
 }
 
 /// 系统的文件操作。会在后台线程上调用。
@@ -64,8 +69,8 @@ pub trait FileOps: Send + Sync {
     fn copy(&self, from: &Path, to: &Path) -> anyhow::Result<()>;
     /// 移到废纸篓。
     fn trash(&self, path: &Path) -> anyhow::Result<()>;
-    /// 访达里显示的那个图标。
-    fn icon(&self, path: &Path) -> Option<Image>;
+    /// 访达里显示的那个图标，文件和应用都行。`points` 是在界面上的边长。
+    fn icon(&self, path: &Path, points: f32) -> Option<Image>;
 }
 
 /// 自动更新。存活期间定时检查，发现新版会自己弹窗口。
@@ -78,8 +83,10 @@ pub trait Updater {
 pub trait PanelWindow {
     /// 鼠标所在的屏幕。面板没打开时 GPUI 拿不到鼠标位置，只能问系统。
     fn display_under_pointer() -> Option<DisplayId>;
-    /// 去掉系统给窗口加的圆角、阴影和出现动画，这些由面板内容自己画。
+    /// 去掉系统给窗口加的圆角、阴影和出现动画。
     fn strip_chrome(window: &Window) -> anyhow::Result<()>;
+    /// 开关系统阴影。它按窗口现在的内容算形状，内容变了要再开一次。
+    fn set_shadow(window: &Window, visible: bool) -> anyhow::Result<()>;
     /// 打开面板窗口之前调用，撤销上次 [`PanelWindow::return_focus`] 的隐藏。
     fn unhide();
     /// 窗口都关掉以后，把焦点还给原来的应用。

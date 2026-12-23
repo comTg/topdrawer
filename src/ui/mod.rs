@@ -1,12 +1,14 @@
 //! GPUI 视图：面板和三栏。只读写 `app/` 里的状态。
 
 mod drag;
+mod header;
 mod panel;
 mod panes;
 mod settings;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod time;
 
 use gpui::{App, Entity};
 

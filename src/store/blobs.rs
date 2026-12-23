@@ -143,7 +143,7 @@ pub mod tests {
         let (_dir, blobs) = blobs();
         let kept = blobs.add(&png(10, 10)).unwrap();
         let unused = blobs.add(&png(20, 20)).unwrap();
-        blobs.retain(&[ClipEntry::Image { file: kept.clone() }]);
+        blobs.retain(&[ClipEntry::image(kept.clone())]);
         assert!(blobs.contains(&kept));
         assert!(!blobs.contains(&unused));
         assert!(!blobs.thumbnail(&unused).exists());

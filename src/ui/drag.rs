@@ -10,6 +10,8 @@ use gpui::{
 use super::theme::Theme;
 use crate::app::AppState;
 
+const ICON_SIZE: f32 = 18.;
+
 /// 被拖的文件，每个路径带上是不是文件夹。
 #[derive(Clone)]
 pub struct DraggedFiles {
@@ -77,7 +79,7 @@ impl Render for DragPreview {
                         self.files
                             .icon
                             .clone()
-                            .map(|icon| img(icon).size(px(super::panes::ICON_SIZE))),
+                            .map(|icon| img(icon).size(px(ICON_SIZE))),
                     )
                     .child(self.files.label.clone()),
             )

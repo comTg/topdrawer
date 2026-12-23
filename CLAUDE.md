@@ -26,7 +26,8 @@ topdrawer：仿 Unclutter 的下拉面板，从屏幕顶端拉出，并排三栏
 | `src/platform/` | 平台接口（trait）和 `macos/` 实现 |
 | `docs/` | 方案和设计文档 |
 | `scripts/` | 打包、画图标、验证用的脚本 |
-| `assets/` | 图标，由 `scripts/draw-icons.swift` 生成，不手改 |
+| `assets/` | 应用图标和菜单栏图标，由 `scripts/draw-icons.swift` 生成，不手改 |
+| `assets/icons/` | 界面里的图标，从 Lucide 原样拷来，不手改 |
 | `.github/workflows/` | 检查（`ci.yml`）和发布（`release.yml`） |
 
 ## 规则

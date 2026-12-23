@@ -1,29 +1,34 @@
 //! 三栏的画法。
 
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle, Hsla, MouseButton,
-    MouseDownEvent, Rgba, SharedString, Stateful, div, img, linear_color_stop, linear_gradient,
-    prelude::*, px, relative,
+    AnyElement, Background, ClickEvent, Context, Div, Entity, ExternalPaths, FocusHandle, Hsla,
+    MouseButton, MouseDownEvent, Rgba, SharedString, Stateful, div, img, linear_color_stop,
+    linear_gradient, prelude::*, px, relative,
 };
-
-use gpui_component::input::{Textarea, TextareaState};
-
-use gpui_component::native_menu::NativeMenu;
+use gpui_component::{
+    input::{InputState, Textarea, TextareaState},
+    native_menu::NativeMenu,
+};
+use jiff::ZonedDateTime;
 
 use super::{
     drag::{DragPreview, DraggedFiles},
+    header,
     panel::{Activate, DROP_GROUP, Delete, PanelView, Reveal},
     theme::Theme,
+    time,
 };
 use crate::{
-    app::{AppState, ClipEntry, ListPane, PaneKind},
+    app::{APP_ICON, AppState, ClipContent, FILE_ICON, ListPane, PaneKind},
     store::ShelfFile,
 };
 
 const ROW_HEIGHT: f32 = 28.;
+/// 鼠标移到一行上，行里的渐隐要跟着变色。
+const ROW_GROUP: &str = "row";
 const FADE_WIDTH: f32 = 32.;
-const THUMB_HEIGHT: f32 = 48.;
-pub const ICON_SIZE: f32 = 18.;
+const THUMB_HEIGHT: f32 = 40.;
+const FILE_WIDTH: f32 = 104.;
 /// 一行最多看得到两三百字，长文本只排版开头这些。
 const PREVIEW_CHARS: usize = 400;
 
@@ -31,16 +36,16 @@ pub fn render(
     state: &Entity<AppState>,
     handles: &[FocusHandle; 3],
     notes: &Entity<TextareaState>,
+    search: Option<&Entity<InputState>>,
     theme: Theme,
     cx: &Context<PanelView>,
 ) -> Vec<AnyElement> {
     let app = state.read(cx);
-    let panes = &app.panes;
     PaneKind::ALL
         .into_iter()
         .zip(handles)
         .map(|(kind, handle)| {
-            let focused = panes.focused() == kind;
+            let focused = app.panes.focused() == kind;
             let content = match kind {
                 PaneKind::Clipboard => clipboard(app, focused, theme, cx),
                 PaneKind::Files => files(state, focused, theme, cx),
@@ -59,37 +64,74 @@ pub fn render(
                 .flex_1()
                 .min_w_0()
                 .h_full()
+                .flex()
+                .flex_col()
                 .when(kind != PaneKind::Clipboard, |column| column.border_l_1())
                 .border_color(theme.divider)
-                .when(focused, |column| column.bg(theme.focused_background))
                 .when(kind == PaneKind::Files, |column| {
                     column.group_drag_over::<ExternalPaths>(DROP_GROUP, |style| {
                         style.bg(theme.inactive_selection)
                     })
                 })
-                .child(content)
+                .child(header::render(kind, focused, search, theme, cx))
+                .child(div().flex_1().min_h_0().child(content))
                 .into_any_element()
         })
         .collect()
 }
 
+/// 一条一行：来源应用、内容、时间。
 fn clipboard(state: &AppState, focused: bool, theme: Theme, cx: &Context<PanelView>) -> AnyElement {
     let list = &state.panes.clipboard;
-    let rows = list.items().iter().enumerate().map(|(index, entry)| {
-        let colors = RowColors::new(list.is_selected(index), focused, theme);
-        let content = match entry {
-            ClipEntry::Text { text } => {
-                single_line(preview(text), colors.background).into_any_element()
+    let now = ZonedDateTime::now();
+    let rows = list.visible().map(|(index, entry)| {
+        let selected = list.is_selected(index);
+        let colors = ItemColors::new(selected, focused, theme);
+        let app = div()
+            .flex_none()
+            .size(px(APP_ICON))
+            .children(state.app_icon(entry).map(|icon| img(icon).size_full()));
+        let content = match &entry.content {
+            ClipContent::Text { text } => {
+                let hover = if selected {
+                    colors.background
+                } else {
+                    theme.hover
+                };
+                single_line(preview(text), colors.background, hover).into_any_element()
             }
             // 只给高度，宽度按比例算；给 `max_h` 的话宽度还是原图的，图会居中而不是靠左。
-            ClipEntry::Image { file } => img(state.blobs().thumbnail(file))
+            ClipContent::Image { file } => img(state.blobs().thumbnail(file))
                 .my_1()
                 .h(px(THUMB_HEIGHT))
                 .max_w_full()
                 .rounded_sm()
                 .into_any_element(),
         };
-        row(index, colors)
+        let time = entry
+            .copied_at
+            .and_then(|at| time::label(at, &now))
+            .map(|time| {
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(if selected { colors.text } else { theme.dim })
+                    .child(time)
+            });
+        div()
+            .id(index)
+            .debug_selector(|| format!("clip-{index}"))
+            .group(ROW_GROUP)
+            .min_h(px(ROW_HEIGHT))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded_md()
+            .bg(colors.background)
+            .text_color(colors.text)
+            // 点一下就复制并收起，点之前要看得出会点中哪条。
+            .when(!selected, |row| row.hover(|style| style.bg(theme.hover)))
             .on_click(cx.listener(move |this, _, _, cx| this.copy_clip(index, cx)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -104,11 +146,14 @@ fn clipboard(state: &AppState, focused: bool, theme: Theme, cx: &Context<PanelVi
                         .show(event.position, window, cx);
                 }),
             )
-            .child(content)
+            .child(app)
+            .child(div().flex_1().min_w_0().child(content))
+            .children(time)
     });
     column("clipboard", list).children(rows).into_any_element()
 }
 
+/// 图标网格。
 fn files(
     state: &Entity<AppState>,
     focused: bool,
@@ -117,23 +162,47 @@ fn files(
 ) -> AnyElement {
     let app = state.read(cx);
     let list = &app.panes.files;
-    let selected = dragged(app, list.selected_items());
-    let rows = list.items().iter().enumerate().map(|(index, file)| {
-        let colors = RowColors::new(list.is_selected(index), focused, theme);
+    let dragged_together = dragged(app, list.selected_items());
+    let cells = list.visible().map(|(index, file)| {
+        let selected = list.is_selected(index);
+        let colors = ItemColors::new(selected, focused, theme);
         // 拖的是选中的一批里的某一个，就整批一起走。
-        let dragged = if list.is_selected(index) {
-            selected.clone()
+        let dragged = if selected {
+            dragged_together.clone()
         } else {
             dragged(app, std::iter::once(file))
         };
         let icon = div()
-            .flex_none()
-            .size(px(ICON_SIZE))
-            .children(app.files().icon(file).map(|icon| img(icon).size_full()));
+            .p_1()
+            .rounded_md()
+            .when(selected, |icon| icon.bg(theme.inactive_selection))
+            .child(
+                div()
+                    .size(px(FILE_ICON))
+                    .children(app.files().icon(file).map(|icon| img(icon).size_full())),
+            );
+        let name = div()
+            .max_w_full()
+            .px_1()
+            .rounded_sm()
+            .text_size(px(12.))
+            .line_height(px(15.))
+            .text_center()
+            .line_clamp(2)
+            .bg(colors.background)
+            .text_color(colors.text)
+            .child(shorten(&file.name));
         let drag_state = state.clone();
         let left_state = state.clone();
-        row(index, colors)
-            .gap_2()
+        div()
+            .id(index)
+            .debug_selector(|| format!("file-{index}"))
+            .w(px(FILE_WIDTH))
+            .p_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap_1()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -185,7 +254,7 @@ fn files(
                 Some(files.payload())
             })
             .child(icon)
-            .child(single_line(file.name.clone(), colors.background))
+            .child(name)
     });
     let notice = app.files().notice().map(|notice| {
         div()
@@ -199,7 +268,16 @@ fn files(
         .size_full()
         .flex()
         .flex_col()
-        .child(column("files", list).min_h_0().children(rows))
+        .child(
+            column("files", list)
+                .min_h_0()
+                .flex()
+                .flex_wrap()
+                .content_start()
+                .items_start()
+                .gap_1()
+                .children(cells),
+        )
         .children(notice)
         .into_any_element()
 }
@@ -223,7 +301,9 @@ fn dragged<'a>(app: &AppState, files: impl Iterator<Item = &'a ShelfFile>) -> Dr
 fn notes_editor(notes: &Entity<TextareaState>, theme: Theme) -> AnyElement {
     div()
         .size_full()
-        .p_1()
+        .py_1()
+        // 输入框自己还有边距，合起来和标题的图标对齐。
+        .px(px(6.))
         .child(
             Textarea::new(notes)
                 .appearance(false)
@@ -235,6 +315,7 @@ fn notes_editor(notes: &Entity<TextareaState>, theme: Theme) -> AnyElement {
         .into_any_element()
 }
 
+/// 会滚动的一栏。直接放在里面的每个子元素对应一条。
 fn column<T: Clone + PartialEq>(id: &'static str, list: &ListPane<T>) -> Stateful<Div> {
     div()
         .id(id)
@@ -244,34 +325,22 @@ fn column<T: Clone + PartialEq>(id: &'static str, list: &ListPane<T>) -> Statefu
         .track_scroll(list.scroll())
 }
 
+/// 一条的颜色，两种列表通用。
 #[derive(Clone, Copy)]
-struct RowColors {
+struct ItemColors {
     background: Rgba,
     text: Rgba,
 }
 
-impl RowColors {
+impl ItemColors {
     fn new(selected: bool, focused: bool, theme: Theme) -> Self {
         let (background, text) = match (selected, focused) {
             (true, true) => (theme.selection, theme.selection_text),
             (true, false) => (theme.inactive_selection, theme.text),
-            (false, true) => (theme.focused_background, theme.text),
-            (false, false) => (theme.background, theme.text),
+            (false, _) => (theme.background, theme.text),
         };
         Self { background, text }
     }
-}
-
-fn row(index: usize, colors: RowColors) -> Stateful<Div> {
-    div()
-        .id(index)
-        .min_h(px(ROW_HEIGHT))
-        .px_2()
-        .flex()
-        .items_center()
-        .rounded_md()
-        .bg(colors.background)
-        .text_color(colors.text)
 }
 
 /// 压成一行：连续的空白和换行合成一个空格。
@@ -289,12 +358,36 @@ fn preview(text: &str) -> SharedString {
     line.into()
 }
 
-/// 单行文字，超长的部分在右侧渐隐。
+/// 文件名太长就省掉中间，两行放得下。截图、分卷这类文件，差别都在末尾。
+///
+/// 不用 `text_ellipsis_middle()`：GPUI 0.3.0 里它只排一行，放得下的也会截。
+fn shorten(name: &SharedString) -> SharedString {
+    const LIMIT: usize = 26;
+    const HEAD: usize = 13;
+    const TAIL: usize = 11;
+    // 汉字这类宽字符算两格。
+    let width = |c: char| if c.is_ascii() { 1 } else { 2 };
+    if name.chars().map(width).sum::<usize>() <= LIMIT {
+        return name.clone();
+    }
+    let within = |limit: usize| {
+        let mut used = 0;
+        move |c: &char| {
+            used += width(*c);
+            used <= limit
+        }
+    };
+    let head: String = name.chars().take_while(within(HEAD)).collect();
+    let tail: Vec<char> = name.chars().rev().take_while(within(TAIL)).collect();
+    let tail: String = tail.into_iter().rev().collect();
+    format!("{}…{}", head.trim_end(), tail.trim_start()).into()
+}
+
+/// 单行文字，超长的部分在右侧渐隐。`background` 和 `hover` 是所在那一行的底色。
 ///
 /// 不用 `truncate()` 的省略号：GPUI 0.3.0 逐字量宽度再相加，中文标点单独量只有半宽，
 /// 总宽偏小，省略号会落在可见范围外面。
-fn single_line(text: SharedString, background: Rgba) -> Div {
-    let background = Hsla::from(background);
+fn single_line(text: SharedString, background: Rgba, hover: Rgba) -> Div {
     div()
         .relative()
         .w_full()
@@ -308,17 +401,41 @@ fn single_line(text: SharedString, background: Rgba) -> Div {
                 .right_0()
                 .h_full()
                 .w(px(FADE_WIDTH))
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(background.opacity(0.), 0.),
-                    linear_color_stop(background, 1.),
-                )),
+                .bg(fade_to(background))
+                .group_hover(ROW_GROUP, |style| style.bg(fade_to(hover))),
         )
+}
+
+fn fade_to(color: Rgba) -> Background {
+    let color = Hsla::from(color);
+    linear_gradient(
+        90.,
+        linear_color_stop(color.opacity(0.), 0.),
+        linear_color_stop(color, 1.),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_file_names_lose_the_middle() {
+        for (name, expected) in [
+            ("notes.txt", "notes.txt"),
+            ("关于明年的产品路线图.docx", "关于明年的产品路线图.docx"),
+            (
+                "Screenshot 2026-12-22 at 10.15.32.png",
+                "Screenshot 20…0.15.32.png",
+            ),
+            (
+                "关于明年第一季度产品路线图讨论稿.docx",
+                "关于明年第一…讨论稿.docx",
+            ),
+        ] {
+            assert_eq!(shorten(&name.into()), expected);
+        }
+    }
 
     #[test]
     fn preview_is_one_short_line() {
