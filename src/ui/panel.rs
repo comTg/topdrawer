@@ -1,9 +1,9 @@
 use std::time::Instant;
 
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, KeyBinding, Render, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, actions, div, point,
-    prelude::*, px, relative, size,
+    App, Bounds, Context, Entity, FocusHandle, KeyBinding, Render, Task, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions,
+    div, point, prelude::*, px, relative, size,
 };
 
 use super::{panes, theme::Theme};
@@ -22,7 +22,15 @@ actions!(
 pub fn init(state: &Entity<AppState>, cx: &mut App) {
     bind_keys(cx);
     cx.subscribe(state, |state, event: &OpenPanel, cx| {
-        open_window(state, event.requested_at, cx);
+        let window = open_window(state.clone(), event.requested_at, cx);
+        cx.spawn(async move |cx| {
+            if let Err(error) = window.await {
+                log::error!("面板打不开：{error:#}");
+                // 状态要跟着退回去，否则下一次按快捷键会没反应。
+                state.update(cx, AppState::dismiss_panel);
+            }
+        })
+        .detach();
     })
     .detach();
 }
@@ -39,7 +47,11 @@ pub(super) fn bind_keys(cx: &mut App) {
 }
 
 /// 在鼠标所在屏幕打开面板窗口：整屏宽，上沿贴着菜单栏下沿。
-fn open_window(state: Entity<AppState>, requested_at: Instant, cx: &mut App) {
+fn open_window(
+    state: Entity<AppState>,
+    requested_at: Instant,
+    cx: &mut App,
+) -> Task<anyhow::Result<WindowHandle<PanelView>>> {
     let displays = cx.displays();
     let under_pointer = MacPanelWindow::display_under_pointer();
     let Some(display) = displays
@@ -48,8 +60,7 @@ fn open_window(state: Entity<AppState>, requested_at: Instant, cx: &mut App) {
         .cloned()
         .or_else(|| cx.primary_display())
     else {
-        log::error!("没有可用的屏幕，面板打不开");
-        return;
+        return Task::ready(Err(anyhow::anyhow!("没有可用的屏幕")));
     };
 
     let bounds = Bounds::new(
@@ -73,7 +84,6 @@ fn open_window(state: Entity<AppState>, requested_at: Instant, cx: &mut App) {
         }
         cx.new(|cx| PanelView::new(state, requested_at, window, cx))
     })
-    .detach_and_log_err(cx);
 }
 
 pub struct PanelView {
