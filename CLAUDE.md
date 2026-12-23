@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-topdrawer（工作名）：仿 Unclutter 的下拉面板，从屏幕顶端拉出，并排三栏——剪贴板历史、文件暂存、笔记。
+topdrawer：仿 Unclutter 的下拉面板，从屏幕顶端拉出，并排三栏——剪贴板历史、文件暂存、笔记。
 
 目的是学 Rust 和 GPUI，不是做产品。只做 macOS。
 

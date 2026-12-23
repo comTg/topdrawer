@@ -447,11 +447,14 @@ files/                     暂存的文件
 
 状态：未开始
 
-准备（由你操作，私钥不经过仓库和对话）：
+准备（私钥不经过仓库、日志和对话）：
 
-1. 用 Sparkle 自带的 `generate_keys` 生成密钥对，私钥会存进本机钥匙串
-2. 导出私钥，离线备份一份，再存进 GitHub Secrets，名字 `SPARKLE_PRIVATE_KEY`
-3. 公钥可以公开，写进 `Info.plist` 的 `SUPublicEDKey`
+- [x] 用 Sparkle 2.11.1 自带的 `generate_keys --account topdrawer` 生成密钥对，私钥在本机登录钥匙串里
+- [x] 私钥存进 GitHub Secrets，名字 `SPARKLE_PRIVATE_KEY`；写入前核对过和公钥是一对
+- [ ] 用户离线备份私钥
+- [ ] 第二节的 Sparkle 事实是按 2.11.0 核实的，动手前按 2.11.1 重新核对
+
+公钥，写进 `Info.plist` 的 `SUPublicEDKey`：`auu2d9F01OraBiuGdtvbuji8Zrx9YE59pwiHyyRlovE=`
 
 做什么：
 
@@ -483,13 +486,13 @@ files/                     暂存的文件
 
 验证记录：
 
-## 六、待定
+## 六、已定的事项
 
 | 事项 | 现状 |
 | --- | --- |
-| 项目名 | `topdrawer` 是工作名；要改就在第 9 步首次发布前改 |
+| 项目名 | 定为 `topdrawer`，不改 |
 | Bundle ID | 定为 `io.github.comtg.topdrawer`；发布后再改，系统会当成另一个应用 |
-| 开源许可证 | 还没有 `LICENSE`，别人默认无权使用；建议 MIT |
+| 开源许可证 | MIT |
 | 默认快捷键 | `⌃⌥D`。原定的 `⌃⌥Space` 是系统的「选择下一个输入法」，默认启用，不能用 |
 
 ## 七、参考
